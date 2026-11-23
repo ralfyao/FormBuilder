@@ -893,6 +893,13 @@ public class GridDefinition
     public string EffectiveColumn { get; set; }
 
     /// <summary>
+    /// 核准人欄位：「生效」時一起寫入登入帳號，「取消生效」時清空（生效欄位是 bit / 數字時用來記錄是誰核准的）。
+    /// 空白 = 不使用
+    /// </summary>
+    [Browsable(false)]
+    public string EffectiveUserColumn { get; set; }
+
+    /// <summary>
     /// 欄位值算不算「生效」：數字、bit 欄位是 1 / True；文字欄位有值就算（存的是核准人帳號），空白、0、N、False 不算
     /// </summary>
     public static bool IsEffectiveValue(object value) => value switch
@@ -1632,6 +1639,13 @@ public class GridColumnDefinition
     public bool HasFormula => !string.IsNullOrWhiteSpace(Formula);
 
     /// <summary>
+    /// 存檔時要寫回資料表：沒勾「只顯示」的欄位；有公式的資料表欄位就算勾了只顯示也寫回（公式算出來的值要存，例如 時數 = TIMEDIFF(起, 訖) / 60）。
+    /// JOIN、自訂、畫面欄位、清單 SQL 帶出來的欄位不是資料表的欄位，照舊不寫
+    /// </summary>
+    [JsonIgnore]
+    public bool Saves => !NoEntry || HasFormula && !IsJoin && !IsCustom && !ScreenOnly && !FromListSql;
+
+    /// <summary>
     /// 自訂文字框 / 數字框顯示的值：SELECT 查出來的第一筆第一個欄位，@欄位 取同一列的值，例如
     /// SELECT 單價 FROM D報價明細 WHERE QUONO=@QUONO AND 產品編號=@產品編號。每次載入資料、同一列用到的欄位改了就重查；有公式時用公式
     /// </summary>
@@ -1821,9 +1835,42 @@ public static class TypeHelper
         if (DecimalTypes.Contains(dataType)) return decimal.Parse(text, NumberStyles.Number, CultureInfo.CurrentCulture);
         if (FloatTypes.Contains(dataType)) return double.Parse(text, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.CurrentCulture);
         if (dataType == "uniqueidentifier") return Guid.Parse(text);
-        if (dataType == "time") return TimeSpan.Parse(text, CultureInfo.CurrentCulture);
+        if (dataType == "time") return ParseTime(text);
         return text;
     }
+
+    /// <summary>
+    /// 時間輸入：8:30、08:30、0830、830、8（= 08:00），也可以用全形冒號；空白 = null。
+    /// 格式不對、超過 23:59 丟 FormatException（8.5 不接受，看不出是 8:05 還是 8 點半）
+    /// </summary>
+    public static TimeSpan? ParseTime(string text)
+    {
+        text = (text ?? "").Trim().Replace('：', ':');
+        if (text == "") return null;
+        int hours = -1, minutes = 0;
+        bool ok;
+        if (text.Contains(':'))
+        {
+            var parts = text.Split(':');
+            ok = parts.Length is 2 or 3 && int.TryParse(parts[0], out hours) && int.TryParse(parts[1], out minutes)
+                 && (parts.Length == 2 || int.TryParse(parts[2], out _));
+        }
+        else
+        {
+            ok = text.All(char.IsDigit) && text.Length <= 4;
+            if (ok)
+            {
+                hours = int.Parse(text.Length <= 2 ? text : text[..^2]);
+                if (text.Length > 2) minutes = int.Parse(text[^2..]);
+            }
+        }
+        if (!ok || hours is < 0 or > 23 || minutes is < 0 or > 59)
+            throw new FormatException($"時間格式不正確：{text}（請輸入 時:分，例如 08:30 或 0830）");
+        return new TimeSpan(hours, minutes, 0);
+    }
+
+    /// <summary>時間顯示成 HH:mm</summary>
+    public static string FormatTime(TimeSpan t) => t.ToString(@"hh\:mm", CultureInfo.InvariantCulture);
 
     /// <summary>依型別建議輸入框寬度</summary>
     public static int SuggestWidth(ColumnInfo c)

@@ -34,8 +34,8 @@ public static class Formula
     /// <summary>支援的文字函數</summary>
     public static readonly string[] TextFunctions = { "LEFT", "RIGHT", "MID" };
 
-    /// <summary>其他函數：條件、星期</summary>
-    public static readonly string[] OtherFunctions = { "IIF", "WEEKDAY" };
+    /// <summary>其他函數：條件、星期、時間相差分鐘數、分鐘數轉 時:分</summary>
+    public static readonly string[] OtherFunctions = { "IIF", "WEEKDAY", "TIMEDIFF", "HHMM", "ROUND" };
 
     /// <summary>公式有用到彙總函數（SUM、AVG…）：要從明細加總，Grid 同一列的公式不算這種</summary>
     public static bool HasAggregate(string formula)
@@ -76,7 +76,7 @@ public static class Formula
     /// <summary>文字公式：有用 &amp; 串接、"引號" 文字、NOW() 或 LEFT / RIGHT / MID，結果是文字（用 EvaluateText 算）</summary>
     public static bool IsText(string formula)
     {
-        try { return Tokenize(formula).Any(t => t.Kind is TokenKind.Text or TokenKind.Now or TokenKind.TextFunc || t is { Kind: TokenKind.Op, Text: "&" }); }
+        try { return Tokenize(formula).Any(t => t.Kind is TokenKind.Text or TokenKind.Now or TokenKind.TextFunc or TokenKind.Hhmm || t is { Kind: TokenKind.Op, Text: "&" }); }
         catch (FormatException) { return false; }
     }
 
@@ -154,17 +154,20 @@ public static class Formula
         null or DBNull => "",
         string s => s.TrimEnd(),
         DateTime d => d.TimeOfDay == TimeSpan.Zero ? d.ToString("yyyy/MM/dd") : d.ToString("yyyy/MM/dd HH:mm"),
+        TimeSpan t => TypeHelper.FormatTime(t),
         bool b => b ? "是" : "否",
         decimal or double or float or int or long or short or byte => Format(Convert.ToDecimal(value, CultureInfo.InvariantCulture), decimals),
         _ => Convert.ToString(value, CultureInfo.CurrentCulture),
     };
 
-    /// <summary>欄位值轉成數字：沒填 = 0，勾選框 = 1 / 0，文字要是數字</summary>
+    /// <summary>欄位值轉成數字：沒填 = 0，勾選框 = 1 / 0，時間（time 欄位或 08:30 這種文字）= 當天第幾分鐘，文字要是數字</summary>
     private static decimal ToNumber(object value) => value switch
     {
         null or DBNull => 0m,
         bool b => b ? 1m : 0m,
+        TimeSpan t => (decimal)t.TotalMinutes,
         string s when s.Trim() == "" => 0m,
+        string s when s.Contains(':') || s.Contains('：') => (decimal)TypeHelper.ParseTime(s).Value.TotalMinutes,
         string s => decimal.Parse(s.Trim(), NumberStyles.Number, CultureInfo.CurrentCulture),
         _ => Convert.ToDecimal(value, CultureInfo.CurrentCulture),
     };
@@ -182,7 +185,7 @@ public static class Formula
     /// <summary>Func = 彙總函數（後面接括號）；Arg = 彙總函數括號裡的明細欄位名稱；Text = 引號括起來的文字；Now = NOW()；
     /// TextFunc = 文字函數 LEFT / RIGHT / MID（後面接括號）；Comma = 函數參數之間的逗號；Iif = IIF(；Weekday = WEEKDAY(
     /// 比較 = &lt;&gt; &lt; &gt; &lt;= &gt;= 也是 Op</summary>
-    private enum TokenKind { Number, Name, Op, LParen, RParen, Func, Arg, Text, Now, TextFunc, Comma, Iif, Weekday }
+    private enum TokenKind { Number, Name, Op, LParen, RParen, Func, Arg, Text, Now, TextFunc, Comma, Iif, Weekday, TimeDiff, Hhmm, Round }
 
     private static bool IsCompare(Token t) => t is { Kind: TokenKind.Op, Text: "=" or "<>" or "<" or ">" or "<=" or ">=" };
 
@@ -267,6 +270,9 @@ public static class Formula
             if (TextFunctions.Contains(function)) { tokens[t] = new Token(TokenKind.TextFunc, function); continue; }   // 參數在 Parser 解析
             if (function == "IIF") { tokens[t] = new Token(TokenKind.Iif, function); continue; }
             if (function == "WEEKDAY") { tokens[t] = new Token(TokenKind.Weekday, function); continue; }
+            if (function == "TIMEDIFF") { tokens[t] = new Token(TokenKind.TimeDiff, function); continue; }
+            if (function == "HHMM") { tokens[t] = new Token(TokenKind.Hhmm, function); continue; }
+            if (function == "ROUND") { tokens[t] = new Token(TokenKind.Round, function); continue; }
             if (!Aggregates.Contains(function))
                 throw new FormatException($"公式不支援「{tokens[t].Text}( )」，可以用：{string.Join("、", Aggregates)}、{string.Join("、", TextFunctions)}、{string.Join("、", OtherFunctions)}、NOW()");
             if (t + 3 >= tokens.Count || tokens[t + 2].Kind != TokenKind.Name || tokens[t + 3].Kind != TokenKind.RParen)
@@ -360,7 +366,76 @@ public static class Formula
                 if (EndsPiece(pos)) return text;
                 pos = start;                                     // 後面還有 + - * /：兩邊當成數字算
             }
+            if (t.Kind == TokenKind.Hhmm)
+            {
+                string text = CallHhmm();
+                if (!EndsPiece(pos)) throw new FormatException(HhmmIsText);
+                return text;
+            }
             return format(Expression());
+        }
+
+        private const string HhmmIsText = "HHMM( ) 的結果是文字（例如 2:30），只能單獨使用或用 & 接起來；要算小時請用 分鐘數 / 60";
+
+        /// <summary>這個參數是不是單獨一個沒填的欄位（TIMEDIFF 的起、訖沒填時不算）</summary>
+        private bool IsEmptyName(int start, int end) =>
+            end - start == 1 && tokens[start].Kind == TokenKind.Name && textOf(tokens[start].Text).Trim() == "";
+
+        /// <summary>TIMEDIFF(起, 訖)：訖 - 起 的分鐘數，訖比起早當成跨午夜（加 24 小時）；起或訖沒填 = 0。pos 在 TIMEDIFF 上</summary>
+        private decimal CallTimeDiff()
+        {
+            const string usage = "TIMEDIFF 的寫法是 TIMEDIFF(起, 訖)，例如 TIMEDIFF(起, 訖) / 60 算時數";
+            pos += 2;                                            // TIMEDIFF、(
+            if (Peek is null or { Kind: TokenKind.RParen or TokenKind.Comma }) throw new FormatException(usage);
+            int startA = pos;
+            decimal from = Expression();
+            bool emptyA = IsEmptyName(startA, pos);
+            if (Peek is not { Kind: TokenKind.Comma }) throw new FormatException(usage);
+            pos++;
+            if (Peek is null or { Kind: TokenKind.RParen or TokenKind.Comma }) throw new FormatException(usage);
+            int startB = pos;
+            decimal to = Expression();
+            bool emptyB = IsEmptyName(startB, pos);
+            if (Peek is not { Kind: TokenKind.RParen }) throw new FormatException(Peek is { Kind: TokenKind.Comma } ? usage : "TIMEDIFF( ) 的括號沒有成對");
+            pos++;
+            if (emptyA || emptyB) return 0m;
+            decimal minutes = to - from;
+            return minutes < 0 ? minutes + 1440 : minutes;
+        }
+
+        /// <summary>ROUND(數字, 小數位數)：四捨五入（.5 一律進位）；小數位數省略 = 0，負數 = 整數位（-1 = 十位）；pos 在 ROUND 上</summary>
+        private decimal CallRound()
+        {
+            const string usage = "ROUND 的寫法是 ROUND(數字, 小數位數)，例如 ROUND(TIMEDIFF(起, 訖) / 60, 1)；小數位數省略 = 取整數";
+            pos += 2;                                            // ROUND、(
+            if (Peek is null or { Kind: TokenKind.RParen or TokenKind.Comma }) throw new FormatException(usage);
+            decimal value = Expression();
+            int digits = 0;
+            if (Peek is { Kind: TokenKind.Comma })
+            {
+                pos++;
+                if (Peek is null or { Kind: TokenKind.RParen or TokenKind.Comma }) throw new FormatException(usage);
+                digits = (int)Math.Truncate(Math.Clamp(Expression(), -20m, 20m));
+            }
+            if (Peek is not { Kind: TokenKind.RParen }) throw new FormatException(Peek is { Kind: TokenKind.Comma } ? usage : "ROUND( ) 的括號沒有成對");
+            pos++;
+            if (digits >= 0) return Math.Round(value, Math.Min(digits, 28), MidpointRounding.AwayFromZero);
+            decimal scale = (decimal)Math.Pow(10, -digits);
+            return Math.Round(value / scale, MidpointRounding.AwayFromZero) * scale;
+        }
+
+        /// <summary>HHMM(分鐘數)：轉成「時:分」文字，例如 150 → 2:30；pos 在 HHMM 上</summary>
+        private string CallHhmm()
+        {
+            const string usage = "HHMM 的寫法是 HHMM(分鐘數)，例如 HHMM(TIMEDIFF(起, 訖))";
+            pos += 2;                                            // HHMM、(
+            if (Peek is null or { Kind: TokenKind.RParen or TokenKind.Comma }) throw new FormatException(usage);
+            decimal value = Expression();
+            if (Peek is not { Kind: TokenKind.RParen }) throw new FormatException(Peek is { Kind: TokenKind.Comma } ? usage : "HHMM( ) 的括號沒有成對");
+            pos++;
+            long total = (long)Math.Round(value, MidpointRounding.AwayFromZero);
+            long abs = Math.Abs(total);
+            return (total < 0 ? "-" : "") + $"{abs / 60}:{abs % 60:00}";
         }
 
         /// <summary>IIF(條件, 成立時, 不成立時)；pos 在 IIF 上。numeric = 兩邊照數字算（回傳數字的文字，不四捨五入）</summary>
@@ -583,6 +658,14 @@ public static class Formula
                 case TokenKind.Weekday:
                     pos--;
                     return CallWeekday();
+                case TokenKind.TimeDiff:
+                    pos--;
+                    return CallTimeDiff();
+                case TokenKind.Round:
+                    pos--;
+                    return CallRound();
+                case TokenKind.Hhmm:
+                    throw new FormatException(HhmmIsText);
                 case TokenKind.Op when IsCompare(t):
                     throw new FormatException($"比較符號「{t.Text}」只能放在 IIF 的條件裡，例如 IIF(數量 {t.Text} 0, \"是\", \"否\")");
                 case TokenKind.Comma:

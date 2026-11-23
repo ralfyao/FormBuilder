@@ -48,6 +48,8 @@ namespace FormBuilder
             this.lblSnapHint = new System.Windows.Forms.ToolStripLabel();
             this.lblEffectCaption = new System.Windows.Forms.ToolStripLabel();
             this.btnEffectiveColumn = new System.Windows.Forms.ToolStripDropDownButton();
+            this.lblEffectUserCaption = new System.Windows.Forms.ToolStripLabel();
+            this.btnEffectiveUserColumn = new System.Windows.Forms.ToolStripDropDownButton();
             this.lblPrintHint = new System.Windows.Forms.ToolStripLabel();
             this.btnBackColor = new System.Windows.Forms.ToolStripDropDownButton();
             this.miPickBackColor = new System.Windows.Forms.ToolStripMenuItem();
@@ -124,6 +126,8 @@ namespace FormBuilder
             this.sepMenus,
             this.lblEffectCaption,
             this.btnEffectiveColumn,
+            this.lblEffectUserCaption,
+            this.btnEffectiveUserColumn,
             this.lblPrintHint,
             this.btnBackColor,
             this.btnFont,
@@ -234,6 +238,18 @@ namespace FormBuilder
             this.btnEffectiveColumn.Name = "btnEffectiveColumn";
             this.btnEffectiveColumn.Text = "（不使用）";
             this.btnEffectiveColumn.ToolTipText = "指定哪個欄位是生效欄位：執行時「生效」寫入核准人的帳號（數字欄位寫 1），「取消生效」清空（數字欄位寫 0）";
+            //
+            // lblEffectUserCaption
+            //
+            this.lblEffectUserCaption.Name = "lblEffectUserCaption";
+            this.lblEffectUserCaption.Text = "核准人：";
+            //
+            // btnEffectiveUserColumn
+            //
+            this.btnEffectiveUserColumn.DisplayStyle = System.Windows.Forms.ToolStripItemDisplayStyle.Text;
+            this.btnEffectiveUserColumn.Name = "btnEffectiveUserColumn";
+            this.btnEffectiveUserColumn.Text = "（不使用）";
+            this.btnEffectiveUserColumn.ToolTipText = "指定核准人欄位：「生效」時一起寫入登入帳號，「取消生效」時清空";
             //
             // lblPrintHint
             //
@@ -492,6 +508,8 @@ namespace FormBuilder
         private System.Windows.Forms.ToolStrip effectBar;
         private System.Windows.Forms.ToolStripLabel lblEffectCaption;
         private System.Windows.Forms.ToolStripDropDownButton btnEffectiveColumn;
+        private System.Windows.Forms.ToolStripLabel lblEffectUserCaption;
+        private System.Windows.Forms.ToolStripDropDownButton btnEffectiveUserColumn;
         private System.Windows.Forms.ToolStripLabel lblPrintHint;
         private System.Windows.Forms.ToolStripDropDownButton btnBackColor;
         private System.Windows.Forms.ToolStripMenuItem miPickBackColor;

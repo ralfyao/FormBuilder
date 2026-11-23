@@ -90,7 +90,7 @@ public class FormulaDialog : Form
             ops.Controls.Add(b);
         }
         // 條件、星期：有選取文字時包進第一個參數
-        foreach (var (name, tail, width) in new[] { ("IIF", ", , )", 64), ("WEEKDAY", ")", 96) })
+        foreach (var (name, tail, width) in new[] { ("IIF", ", , )", 64), ("WEEKDAY", ")", 96), ("TIMEDIFF", ", )", 100), ("HHMM", ")", 72), ("ROUND", ", 0)", 80) })
         {
             var b = new Button { Text = name + "( )", Width = width, Height = 28 };
             b.Click += (s, e) =>
@@ -110,8 +110,11 @@ public class FormulaDialog : Form
                  + "接文字用 &，文字用雙引號：100 - 單價1 / 單價 * 100 & \"%\"、單號 & \"-\" & 品名（& 最後才接，結果是文字）；NOW() = 今天的日期\n"
                  + "取部分文字：LEFT(欄位, 字數) 左邊幾個字、RIGHT(欄位, 字數) 右邊幾個字、MID(欄位, 起點, 字數) 從第幾個字取（字數省略 = 取到最後），例如 \"No.\" & RIGHT(單號, 5)\n"
                  + "條件：IIF(條件, 成立時, 不成立時)，條件用 = <> < > <= >= 比較，可以一層包一層；WEEKDAY(日期) 星期日 = 1 … 星期六 = 7，"
-                 + "例如 IIF(WEEKDAY(日期) = 1, \"日\", IIF(WEEKDAY(日期) = 7, \"六\", \"平日\"))",
-            Dock = DockStyle.Top, Height = 112, UseMnemonic = false,     // & 照字面顯示
+                 + "例如 IIF(WEEKDAY(日期) = 1, \"日\", IIF(WEEKDAY(日期) = 7, \"六\", \"平日\"))\n"
+                 + "時間：時間欄位在公式裡是當天第幾分鐘（訖 - 起 = 相差分鐘數）；TIMEDIFF(起, 訖) 相差分鐘數（跨午夜自動加 24 小時，沒填 = 0），"
+                 + "例如 TIMEDIFF(起, 訖) / 60 = 時數；HHMM(分鐘數) 轉成 時:分 文字，例如 HHMM(TIMEDIFF(起, 訖)) → 2:30\n"
+                 + "四捨五入：ROUND(數字, 小數位數)，小數位數省略 = 取整數，例如 ROUND(TIMEDIFF(起, 訖) / 60, 1)",
+            Dock = DockStyle.Top, Height = 200, UseMnemonic = false,     // & 照字面顯示
         });
 
         var bottom = new Panel { Dock = DockStyle.Bottom, Height = 44, Padding = new Padding(8) };

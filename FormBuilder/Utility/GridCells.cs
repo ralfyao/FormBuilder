@@ -25,8 +25,10 @@ public static class GridCells
         DataGridViewColumn col = Resolve(c) switch
         {
             GridCellKind.下拉選單 => CreateCombo(c, connectionString),
+            GridCellKind.多欄下拉選單 => CreateCombo(c, connectionString, multiColumn: true),
             GridCellKind.勾選框 => CreateCheckBox(c),
             GridCellKind.日期選擇 => new CalendarColumn(c),
+            GridCellKind.時間選擇 => new TimePickerColumn(c),
             // 自訂按鈕：顯示按鈕文字；資料表欄位的按鈕：顯示那一格的值（「選項 / 格式」有填就固定顯示那段文字），按下去執行點擊開啟
             GridCellKind.按鈕 when c.IsCustom => new DataGridViewButtonColumn { Text = ButtonText(c), UseColumnTextForButtonValue = true, FlatStyle = FlatStyle.System },
             GridCellKind.按鈕 => new DataGridViewButtonColumn
@@ -1316,6 +1318,8 @@ public static class GridCells
 
     private static DataGridViewTextBoxColumn CreateTextBox(GridColumnDefinition c)
     {
+        // time 欄位：顯示 HH:mm，可以打 8:30、0830、830、8
+        if (c.DataType == "time") return new DataGridViewTextBoxColumn { CellTemplate = new TimeTextCell(), MaxInputLength = 8 };
         var col = new DataGridViewTextBoxColumn();
         if (TypeHelper.IsDate(c.DataType)) col.DefaultCellStyle.Format = "yyyy/MM/dd";       // 日期欄位一律只顯示日期，不顯示時分秒
         if (TypeHelper.IsString(c.DataType) && c.MaxLength > 0) col.MaxInputLength = c.MaxLength;
@@ -1327,22 +1331,28 @@ public static class GridCells
     {
         public object Value { get; init; }
         public string Text { get; init; }
+        /// <summary>選項 SQL 查出來的欄位名稱與這一列的值（多欄下拉選單拉下來的表格用）；固定選項、空白選項 = null</summary>
+        public IReadOnlyList<string> Columns { get; init; }
+        public object[] Cells { get; init; }
     }
 
-    /// <summary>下拉選單：選項 = 「選項 / 格式」填的固定選項（值=顯示，逗號分隔），或 SELECT 開頭的選項 SQL</summary>
-    private static DataGridViewComboBoxColumn CreateCombo(GridColumnDefinition c, string connectionString)
+    /// <summary>
+    /// 下拉選單：選項 = 「選項 / 格式」填的固定選項（值=顯示，逗號分隔），或 SELECT 開頭的選項 SQL。
+    /// multiColumn = 多欄下拉選單：格子上顯示第一欄（值），拉下來用表格列出選項 SQL 的每個欄位
+    /// </summary>
+    private static DataGridViewComboBoxColumn CreateCombo(GridColumnDefinition c, string connectionString, bool multiColumn = false)
     {
         string options = c.CellOptions?.Trim() ?? "";
         bool isSql = options.StartsWith("SELECT", StringComparison.OrdinalIgnoreCase) || options.StartsWith("WITH", StringComparison.OrdinalIgnoreCase);
-        var source = new FieldDefinition { Items = isSql ? null : options, ItemsSql = isSql ? options : null };
+        var source = new FieldDefinition { Items = isSql ? null : options, ItemsSql = isSql ? options : null, ItemsGrid = multiColumn };
         var items = new List<Option>();
         if (c.IsNullable) items.Add(new Option { Value = DBNull.Value, Text = "" });
         foreach (var item in InputHelper.BuildItems(source, connectionString, withBlank: false))
         {
             object value = ToColumnValue(item.Value, c);
-            if (value != null) items.Add(new Option { Value = value, Text = item.Text });
+            if (value != null) items.Add(new Option { Value = value, Text = item.Text, Columns = item.Columns, Cells = item.Cells });
         }
-        return new DataGridViewComboBoxColumn
+        return new MultiColumnComboColumn(multiColumn)
         {
             DataSource = items,
             ValueMember = nameof(Option.Value),
@@ -1474,6 +1484,67 @@ public enum GridCellKind
     按鈕,
     /// <summary>開窗選取：點格子右邊的「…」、雙擊或按 F4 開選取視窗，選一筆帶回同一列（設定同編輯視窗的開窗畫面 / 傳入參數 / 回傳對應）</summary>
     開窗選取,
+    /// <summary>多欄下拉選單：選項 SQL 同下拉選單，格子顯示第一欄（值），拉下來用表格列出選項 SQL 的每個欄位，例如 SELECT 工號, 姓名 FROM H員工清冊</summary>
+    多欄下拉選單,
+    /// <summary>時間選擇：進入編輯出現 HH:mm 的時間挑選器（上下鍵、箭頭調整，也可以直接打數字）；time 欄位存時間，文字欄位依「選項 / 格式」（預設 HH:mm）</summary>
+    時間選擇,
+}
+
+/// <summary>
+/// Grid 的下拉選單欄位。MultiColumn = 多欄下拉選單：進入編輯後拉下來（點箭頭、Alt+↓、F4）用表格列出選項 SQL 的每個欄位
+/// </summary>
+public sealed class MultiColumnComboColumn : DataGridViewComboBoxColumn
+{
+    public MultiColumnComboColumn() : this(false) { }
+
+    public MultiColumnComboColumn(bool multiColumn)
+    {
+        MultiColumn = multiColumn;
+        CellTemplate = new MultiColumnComboCell();
+    }
+
+    public bool MultiColumn { get; set; }
+
+    public override object Clone()
+    {
+        var copy = (MultiColumnComboColumn)base.Clone();
+        copy.MultiColumn = MultiColumn;
+        return copy;
+    }
+}
+
+/// <summary>time 欄位的格子：顯示 HH:mm；輸入 8:30、0830、830、8（= 08:00）都可以，清空 = NULL</summary>
+public sealed class TimeTextCell : DataGridViewTextBoxCell
+{
+    public override Type FormattedValueType => typeof(string);
+
+    protected override object GetFormattedValue(object value, int rowIndex, ref DataGridViewCellStyle cellStyle,
+                                                TypeConverter valueTypeConverter, TypeConverter formattedValueTypeConverter,
+                                                DataGridViewDataErrorContexts context) => value switch
+    {
+        TimeSpan t => TypeHelper.FormatTime(t),
+        DateTime d => TypeHelper.FormatTime(d.TimeOfDay),
+        null or DBNull => "",
+        _ => Convert.ToString(value, CultureInfo.InvariantCulture),
+    };
+
+    public override object ParseFormattedValue(object formattedValue, DataGridViewCellStyle cellStyle,
+                                               TypeConverter formattedValueTypeConverter, TypeConverter valueTypeConverter) =>
+        TypeHelper.ParseTime(Convert.ToString(formattedValue)) is { } t ? t : DBNull.Value;
+}
+
+/// <summary>多欄下拉選單的格子：編輯控制項（同一個 Grid 的下拉欄位共用一個）拉下來時，目前在多欄欄位上就改用表格</summary>
+public sealed class MultiColumnComboCell : DataGridViewComboBoxCell
+{
+    public override void InitializeEditingControl(int rowIndex, object initialFormattedValue, DataGridViewCellStyle dataGridViewCellStyle)
+    {
+        base.InitializeEditingControl(rowIndex, initialFormattedValue, dataGridViewCellStyle);
+        if (DataGridView?.EditingControl is not ComboBox combo) return;
+        var grid = DataGridView;
+        ComboGridPopup.Attach(combo,
+            () => grid.CurrentCell?.OwningColumn is MultiColumnComboColumn { MultiColumn: true },
+            index => combo.SelectedIndex = index);     // 編輯控制項選了會通知 Grid 值改了（下拉選單改了馬上寫回）
+    }
 }
 
 // ================= 日期選擇欄位（DataGridView 沒有內建，照 MSDN 的 CalendarColumn 做法） =================
@@ -1566,7 +1637,9 @@ public class CalendarCell : DataGridViewTextBoxCell
         {
             picker.Format = DateTimePickerFormat.Custom;
             picker.CustomFormat = DisplayFormat;
-            picker.Value = ToDate(GetValue(rowIndex)) ?? DateTime.Today;
+            var date = ToDate(GetValue(rowIndex));
+            picker.Value = date ?? DateTime.Today;
+            picker.StartedEmpty = date == null;
         }
     }
 }
@@ -1609,11 +1682,228 @@ public class CalendarEditingControl : DateTimePicker, IDataGridViewEditingContro
 
     public void PrepareEditingControlForEdit(bool selectAll) { }
 
+    /// <summary>格子原本是空的（日期選擇器先顯示今天）</summary>
+    public bool StartedEmpty { get; set; }
+
     protected override void OnValueChanged(EventArgs eventargs)
     {
         valueChanged = true;
         EditingControlDataGridView?.NotifyCurrentCellDirty(true);
         base.OnValueChanged(eventargs);
+    }
+
+    /// <summary>
+    /// 空白格子拉下月曆選了今天：值跟預設顯示的今天一樣，不會觸發 ValueChanged，離開格子就被當成沒輸入。
+    /// 月曆關掉時當成有輸入，把顯示的日期寫回格子
+    /// </summary>
+    protected override void OnCloseUp(EventArgs eventargs)
+    {
+        if (StartedEmpty && !valueChanged)
+        {
+            valueChanged = true;
+            EditingControlDataGridView?.NotifyCurrentCellDirty(true);
+        }
+        base.OnCloseUp(eventargs);
+    }
+}
+
+// ================= 時間選擇欄位 =================
+
+/// <summary>
+/// 時間選擇欄位：time 欄位存 TimeSpan；datetime 欄位保留原本的日期（沒有就用今天）只換時間；
+/// 文字欄位依「選項 / 格式」填的格式（預設 HH:mm）存成文字
+/// </summary>
+public class TimePickerColumn : DataGridViewColumn
+{
+    /// <summary>文字欄位存進資料庫的時間格式（DateTime 的格式字串，例如 HH:mm、HHmm）</summary>
+    public string StorageFormat { get; set; } = "HH:mm";
+
+    public TimePickerColumn() : base(new TimePickerCell()) { }
+
+    public TimePickerColumn(GridColumnDefinition c) : this()
+    {
+        if (!string.IsNullOrWhiteSpace(c.CellOptions)) StorageFormat = c.CellOptions.Trim();
+    }
+
+    public override DataGridViewCell CellTemplate
+    {
+        get => base.CellTemplate;
+        set
+        {
+            if (value != null && value is not TimePickerCell) throw new InvalidCastException("必須是 TimePickerCell");
+            base.CellTemplate = value;
+        }
+    }
+
+    public override object Clone()
+    {
+        var clone = (TimePickerColumn)base.Clone();
+        clone.StorageFormat = StorageFormat;
+        return clone;
+    }
+}
+
+public class TimePickerCell : DataGridViewTextBoxCell
+{
+    private string StorageFormat => (OwningColumn as TimePickerColumn)?.StorageFormat ?? "HH:mm";
+
+    public override Type EditType => typeof(TimePickerEditingControl);
+    public override Type FormattedValueType => typeof(string);
+
+    /// <summary>格子裡的值 → 時間（time、datetime 欄位直接取；文字依存檔格式或 8:30 / 0830 這種寫法；解析不了 = 沒有時間）</summary>
+    public TimeSpan? ToTime(object value)
+    {
+        switch (value)
+        {
+            case null or DBNull: return null;
+            case TimeSpan t: return t;
+            case DateTime d: return d.TimeOfDay;
+        }
+        string text = Convert.ToString(value, CultureInfo.InvariantCulture)?.Trim();
+        if (string.IsNullOrEmpty(text)) return null;
+        if (DateTime.TryParseExact(text, StorageFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out var exact)) return exact.TimeOfDay;
+        try { return TypeHelper.ParseTime(text); }
+        catch (FormatException) { return null; }
+    }
+
+    protected override object GetFormattedValue(object value, int rowIndex, ref DataGridViewCellStyle cellStyle,
+                                                TypeConverter valueTypeConverter, TypeConverter formattedValueTypeConverter,
+                                                DataGridViewDataErrorContexts context) =>
+        ToTime(value) is { } t ? TypeHelper.FormatTime(t) : "";
+
+    /// <summary>畫面上的 HH:mm → 存進資料表的值</summary>
+    public override object ParseFormattedValue(object formattedValue, DataGridViewCellStyle cellStyle,
+                                               TypeConverter formattedValueTypeConverter, TypeConverter valueTypeConverter)
+    {
+        if (TypeHelper.ParseTime(Convert.ToString(formattedValue)) is not { } time) return DBNull.Value;
+        if (ValueType == typeof(DateTime))
+        {
+            // datetime 欄位：保留原本的日期，只換時間
+            DateTime day = RowIndex >= 0 && GetValue(RowIndex) is DateTime old ? old.Date : DateTime.Today;
+            return day + time;
+        }
+        if (ValueType == typeof(string) || ValueType == typeof(object) && GetValue(RowIndex) is string)
+            return DateTime.Today.Add(time).ToString(StorageFormat, CultureInfo.InvariantCulture);
+        return time;
+    }
+
+    public override void InitializeEditingControl(int rowIndex, object initialFormattedValue, DataGridViewCellStyle dataGridViewCellStyle)
+    {
+        base.InitializeEditingControl(rowIndex, initialFormattedValue, dataGridViewCellStyle);
+        if (DataGridView.EditingControl is TimePickerEditingControl box) box.MaxLength = 5;
+    }
+}
+
+/// <summary>
+/// 時間欄位編輯時的輸入框：直接打 1730、17:30、930、8（= 08:00），離開格子轉成 HH:mm；
+/// 右邊有上下箭頭，點 ▲▼ 或按 ↑↓ 調整時間：游標在冒號前調小時，在冒號後調分鐘（空白時從 00:00 開始）
+/// </summary>
+public class TimePickerEditingControl : DataGridViewTextBoxEditingControl
+{
+    private readonly SpinButtons spin = new();
+
+    public TimePickerEditingControl()
+    {
+        spin.Step += up => StepTime(up);
+        Controls.Add(spin);
+    }
+
+    /// <summary>文字不要跑到上下箭頭底下：右邊留出箭頭的寬度</summary>
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        const int EM_SETMARGINS = 0xD3, EC_RIGHTMARGIN = 2;
+        SendMessage(Handle, EM_SETMARGINS, (IntPtr)EC_RIGHTMARGIN, (IntPtr)((spin.Width + 2) << 16));
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+    /// <summary>加減時間：游標在冒號前（小時）一次 1 小時，在冒號後（分鐘）一次 1 分鐘</summary>
+    private void StepTime(bool up)
+    {
+        TimeSpan time;
+        try { time = TypeHelper.ParseTime(Text) ?? TimeSpan.Zero; }
+        catch (FormatException) { time = TimeSpan.Zero; }
+        int colon = Text.IndexOfAny(new[] { ':', '：' });
+        bool hourPart = colon >= 0 ? SelectionStart <= colon : SelectionStart <= Math.Max(Text.Length - 2, 0);
+        int step = (up ? 1 : -1) * (hourPart ? 60 : 1);
+        int minutes = ((int)time.TotalMinutes + step + 1440) % 1440;           // 23:59 再加一分鐘回到 00:00
+        Text = TypeHelper.FormatTime(TimeSpan.FromMinutes(minutes));            // 改 Text 會通知 Grid 這一格有輸入
+        SelectionStart = hourPart ? 0 : 3;
+        SelectionLength = 2;
+    }
+
+    /// <summary>右邊的上下箭頭：不會搶走輸入框的焦點，按住不放會一直加減</summary>
+    private sealed class SpinButtons : Control
+    {
+        public event Action<bool> Step;
+        private readonly System.Windows.Forms.Timer repeat = new() { Interval = 80 };
+        private bool up;
+
+        public SpinButtons()
+        {
+            SetStyle(ControlStyles.Selectable, false);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+            Dock = DockStyle.Right;
+            Width = 17;
+            Cursor = Cursors.Default;
+            repeat.Tick += (s, e) => Step?.Invoke(up);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            int half = Height / 2;
+            ControlPaint.DrawScrollButton(e.Graphics, new Rectangle(0, 0, Width, half), ScrollButton.Up, ButtonState.Flat);
+            ControlPaint.DrawScrollButton(e.Graphics, new Rectangle(0, half, Width, Height - half), ScrollButton.Down, ButtonState.Flat);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            up = e.Y < Height / 2;
+            Step?.Invoke(up);
+            repeat.Interval = 400;                         // 按住超過一下才開始連續加減
+            repeat.Start();
+            repeat.Tick -= Faster;
+            repeat.Tick += Faster;
+        }
+
+        private void Faster(object sender, EventArgs e) => repeat.Interval = 80;
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            repeat.Stop();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) repeat.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+    /// <summary>↑↓ 留給輸入框調時間，不要讓 Grid 換列</summary>
+    public override bool EditingControlWantsInputKey(Keys keyData, bool dataGridViewWantsInputKey) =>
+        (keyData & Keys.KeyCode) is Keys.Up or Keys.Down || base.EditingControlWantsInputKey(keyData, dataGridViewWantsInputKey);
+
+    /// <summary>只能打數字和冒號</summary>
+    protected override void OnKeyPress(KeyPressEventArgs e)
+    {
+        if (!char.IsControl(e.KeyChar) && !char.IsDigit(e.KeyChar) && e.KeyChar is not (':' or '：')) e.Handled = true;
+        base.OnKeyPress(e);
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (e.KeyCode is Keys.Up or Keys.Down && !e.Control && !e.Alt)
+        {
+            StepTime(e.KeyCode == Keys.Up);
+            e.Handled = true;
+            return;
+        }
+        base.OnKeyDown(e);
     }
 }
 

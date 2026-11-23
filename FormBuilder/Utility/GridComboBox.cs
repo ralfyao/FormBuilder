@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 
 namespace FormBuilder;
 
@@ -9,21 +10,12 @@ namespace FormBuilder;
 /// </summary>
 public sealed class GridComboBox : ComboBox
 {
-    private ToolStripDropDown popup;
-    private ListView list;
-    /// <summary>剛關掉表格：點下拉箭頭關表格時不要馬上又打開</summary>
-    private DateTime closedAt;
-
-    /// <summary>表格裡最多一次看到幾列，超過就捲動</summary>
-    private const int VisibleRows = 15;
-
     public GridComboBox()
     {
-        // 原生清單一打開就關掉，換成表格（開窗選取也是同樣的作法）
-        DropDown += (s, e) => BeginInvoke(() =>
+        ComboGridPopup.Attach(this, () => true, index =>
         {
-            DroppedDown = false;
-            if ((DateTime.Now - closedAt).TotalMilliseconds > 250) ShowGrid();
+            SelectedIndex = index;
+            OnSelectionChangeCommitted(EventArgs.Empty);
         });
     }
 
@@ -37,14 +29,76 @@ public sealed class GridComboBox : ComboBox
         bool b => b ? "是" : "否",
         _ => Convert.ToString(value, CultureInfo.CurrentCulture),
     };
+}
+
+/// <summary>
+/// 下拉選單拉下來時改用表格列出選項的每個欄位（畫面欄位的 GridComboBox、Grid 的「多欄下拉選單」共用）。
+/// 選項是 ComboItem 或 GridCells.Option，都帶著選項 SQL 的欄位名稱（Columns）與那一列的值（Cells）
+/// </summary>
+public sealed class ComboGridPopup
+{
+    private static readonly ConditionalWeakTable<ComboBox, ComboGridPopup> attached = new();
+
+    private readonly ComboBox combo;
+    private readonly Func<bool> active;
+    private readonly Action<int> commit;
+    private ToolStripDropDown popup;
+    private ListView list;
+    /// <summary>剛關掉表格：點下拉箭頭關表格時不要馬上又打開</summary>
+    private DateTime closedAt;
+
+    /// <summary>表格裡最多一次看到幾列，超過就捲動</summary>
+    private const int VisibleRows = 15;
+
+    /// <summary>
+    /// 讓下拉選單拉下來時改用表格（同一個下拉選單只會掛一次）。
+    /// active = 這次拉下來要不要用表格（Grid 的編輯控制項是同一個 ComboBox 給每個下拉欄位共用的，要看目前是哪一欄）；
+    /// commit = 選了第幾個選項
+    /// </summary>
+    public static void Attach(ComboBox combo, Func<bool> active, Action<int> commit)
+    {
+        if (attached.TryGetValue(combo, out _)) return;
+        attached.Add(combo, new ComboGridPopup(combo, active, commit));
+    }
+
+    private ComboGridPopup(ComboBox combo, Func<bool> active, Action<int> commit)
+    {
+        this.combo = combo;
+        this.active = active;
+        this.commit = commit;
+        // 原生清單一打開就關掉，換成表格（開窗選取也是同樣的作法）
+        combo.DropDown += (s, e) =>
+        {
+            if (!active()) return;
+            combo.BeginInvoke(() =>
+            {
+                combo.DroppedDown = false;
+                if ((DateTime.Now - closedAt).TotalMilliseconds > 250) Show();
+            });
+        };
+        combo.Disposed += (s, e) =>
+        {
+            list?.Dispose();
+            popup?.Dispose();
+        };
+    }
+
+    private static (IReadOnlyList<string> Columns, object[] Cells, string Text) Parts(object item) => item switch
+    {
+        ComboItem c => (c.Columns, c.Cells, c.Text),
+        GridCells.Option o => (o.Columns, o.Cells, o.Text),
+        _ => (null, null, Convert.ToString(item)),
+    };
 
     private static bool IsNumber(object value) => value is decimal or double or float or int or long or short or byte;
 
-    private void ShowGrid()
+    private void Show()
     {
-        if (!Enabled || Items.Count == 0) return;
-        var columns = Items.OfType<ComboItem>().FirstOrDefault(i => i.Columns != null)?.Columns ?? new[] { "" };
-        var firstRow = Items.OfType<ComboItem>().FirstOrDefault(i => i.Cells != null)?.Cells;
+        if (!combo.Enabled || combo.IsDisposed || combo.Items.Count == 0) return;
+        var items = combo.Items.Cast<object>().ToList();
+        var parts = items.Select(Parts).ToList();
+        var columns = parts.FirstOrDefault(p => p.Columns != null).Columns ?? new[] { "" };
+        var firstRow = parts.FirstOrDefault(p => p.Cells != null).Cells;
 
         list?.Dispose();
         popup?.Dispose();
@@ -57,19 +111,19 @@ public sealed class GridComboBox : ComboBox
             HideSelection = false,
             HeaderStyle = ColumnHeaderStyle.Nonclickable,
             BorderStyle = BorderStyle.FixedSingle,
-            Font = Font,
+            Font = combo.Font,
         };
         for (int c = 0; c < columns.Count; c++)
             list.Columns.Add(columns[c], -2,
                              firstRow != null && c < firstRow.Length && IsNumber(firstRow[c]) ? HorizontalAlignment.Right : HorizontalAlignment.Left);
         list.BeginUpdate();
-        foreach (var obj in Items)
+        for (int i = 0; i < items.Count; i++)
         {
-            var item = obj as ComboItem;
-            string[] texts = item?.Cells != null
-                ? Enumerable.Range(0, columns.Count).Select(c => c < item.Cells.Length ? Format(item.Cells[c]) : "").ToArray()
-                : new[] { item?.Text ?? Convert.ToString(obj) }.Concat(Enumerable.Repeat("", Math.Max(0, columns.Count - 1))).ToArray();
-            list.Items.Add(new ListViewItem(texts) { Tag = obj });
+            var (_, cells, text) = parts[i];
+            string[] texts = cells != null
+                ? Enumerable.Range(0, columns.Count).Select(c => c < cells.Length ? GridComboBox.Format(cells[c]) : "").ToArray()
+                : new[] { text ?? "" }.Concat(Enumerable.Repeat("", Math.Max(0, columns.Count - 1))).ToArray();
+            list.Items.Add(new ListViewItem(texts) { Tag = items[i] });
         }
         list.EndUpdate();
 
@@ -81,18 +135,19 @@ public sealed class GridComboBox : ComboBox
         list.AutoResizeColumns(ColumnHeaderAutoResizeStyle.HeaderSize);
         for (int c = 0; c < widths.Length; c++) list.Columns[c].Width = Math.Max(widths[c], list.Columns[c].Width) + 8;
 
-        int rowHeight = list.Items.Count > 0 ? list.GetItemRect(0).Height : Font.Height + 4;
-        int headerHeight = list.Items.Count > 0 ? list.GetItemRect(0).Top : Font.Height + 8;
+        int rowHeight = list.Items.Count > 0 ? list.GetItemRect(0).Height : combo.Font.Height + 4;
+        int headerHeight = list.Items.Count > 0 ? list.GetItemRect(0).Top : combo.Font.Height + 8;
         int rows = Math.Min(Math.Max(list.Items.Count, 1), VisibleRows);
         bool scroll = list.Items.Count > VisibleRows;
         int width = list.Columns.Cast<ColumnHeader>().Sum(c => c.Width) + (scroll ? SystemInformation.VerticalScrollBarWidth : 0) + 4;
-        list.Size = new Size(Math.Max(width, Width), headerHeight + rows * rowHeight + 4);
+        list.Size = new Size(Math.Max(width, combo.Width), headerHeight + rows * rowHeight + 4);
 
         // 標出目前選的那一列
-        if (SelectedIndex >= 0 && SelectedIndex < list.Items.Count)
+        int selected = combo.SelectedIndex;
+        if (selected >= 0 && selected < list.Items.Count)
         {
-            list.Items[SelectedIndex].Selected = list.Items[SelectedIndex].Focused = true;
-            list.EnsureVisible(SelectedIndex);
+            list.Items[selected].Selected = list.Items[selected].Focused = true;
+            list.EnsureVisible(selected);
         }
 
         list.MouseClick += (s, e) => { if (list.GetItemAt(e.X, e.Y) is { } hit) Commit(hit.Index); };
@@ -104,27 +159,16 @@ public sealed class GridComboBox : ComboBox
 
         popup = new ToolStripDropDown { Padding = Padding.Empty, AutoClose = true };
         popup.Items.Add(new ToolStripControlHost(list) { Padding = Padding.Empty, Margin = Padding.Empty, AutoSize = false, Size = list.Size });
-        popup.Closed += (s, e) => { closedAt = DateTime.Now; if (!IsDisposed) Focus(); };
-        popup.Show(this, new Point(0, Height));
+        popup.Closed += (s, e) => { closedAt = DateTime.Now; if (!combo.IsDisposed && combo.Visible) combo.Focus(); };
+        popup.Show(combo, new Point(0, combo.Height));
         list.Focus();
     }
 
-    /// <summary>選了表格的第 index 列：跟原生清單一樣設定 SelectedIndex 並觸發 SelectionChangeCommitted</summary>
+    /// <summary>選了表格的第 index 列</summary>
     private void Commit(int index)
     {
         popup?.Close();
-        if (index < 0 || index >= Items.Count) return;
-        SelectedIndex = index;
-        OnSelectionChangeCommitted(EventArgs.Empty);
-    }
-
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing)
-        {
-            list?.Dispose();
-            popup?.Dispose();
-        }
-        base.Dispose(disposing);
+        if (index < 0 || index >= combo.Items.Count || combo.IsDisposed) return;
+        commit(index);
     }
 }

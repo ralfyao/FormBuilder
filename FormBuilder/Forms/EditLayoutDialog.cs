@@ -55,6 +55,9 @@ public partial class EditLayoutDialog : Form, IPickerHost, IPrintTemplateHost
     /// <summary>生效欄位（按「確定」才寫回 grid）</summary>
     private string effectiveColumn;
 
+    /// <summary>核准人欄位：生效時寫入登入帳號（按「確定」才寫回 grid）</summary>
+    private string effectiveUserColumn;
+
     /// <summary>編輯視窗底色（Color.Empty = 預設灰色；按「確定」才寫回 grid）</summary>
     private Color backColor;
 
@@ -102,6 +105,19 @@ public partial class EditLayoutDialog : Form, IPickerHost, IPrintTemplateHost
         {
             if (e.ClickedItem is not ToolStripMenuItem item) return;
             effectiveColumn = item.Tag as string;
+            UpdateEffectiveButton();
+        };
+
+        // ---- 版面上方：「生效」時一起寫入登入帳號的核准人欄位（只列文字欄位） ----
+        effectiveUserColumn = grid.EffectiveUserColumn;
+        btnEffectiveUserColumn.DropDownItems.Add(new ToolStripMenuItem("（不使用）") { Tag = null });
+        btnEffectiveUserColumn.DropDownItems.Add(new ToolStripSeparator());
+        foreach (var c in grid.Columns.Where(c => !c.IsJoin && !c.ScreenOnly && TypeHelper.IsString(c.DataType)))
+            btnEffectiveUserColumn.DropDownItems.Add(new ToolStripMenuItem(ColumnText(c)) { Tag = c.Column });
+        btnEffectiveUserColumn.DropDownItemClicked += (s, e) =>
+        {
+            if (e.ClickedItem is not ToolStripMenuItem item) return;
+            effectiveUserColumn = item.Tag as string;
             UpdateEffectiveButton();
         };
         UpdateEffectiveButton();
@@ -393,6 +409,7 @@ public partial class EditLayoutDialog : Form, IPickerHost, IPrintTemplateHost
         public int Width { get; set; }
         public int Height { get; set; }
         public string EffectiveColumn { get; set; }
+        public string EffectiveUserColumn { get; set; }
         public string BackColorHtml { get; set; }
     }
 
@@ -412,6 +429,7 @@ public partial class EditLayoutDialog : Form, IPickerHost, IPrintTemplateHost
         Width = formSize.Width,
         Height = formSize.Height,
         EffectiveColumn = effectiveColumn,
+        EffectiveUserColumn = effectiveUserColumn,
         BackColorHtml = ColorText.Format(backColor),
     });
 
@@ -443,6 +461,7 @@ public partial class EditLayoutDialog : Form, IPickerHost, IPrintTemplateHost
         }
         formSize = new Size(state.Width, state.Height);
         effectiveColumn = state.EffectiveColumn;
+        effectiveUserColumn = state.EffectiveUserColumn;
         UpdateEffectiveButton();
         SetBackColor(ColorText.Parse(state.BackColorHtml));
         RefreshAvailable();
@@ -529,6 +548,7 @@ public partial class EditLayoutDialog : Form, IPickerHost, IPrintTemplateHost
             Width = source.Width,
             Height = source.Height,
             EffectiveColumn = effectiveColumn,
+            EffectiveUserColumn = effectiveUserColumn,
             BackColorHtml = source.BackColorHtml ?? ColorText.Format(backColor),
         }));
         if (!string.IsNullOrWhiteSpace(source.FontName) || source.FontSize > 0)
@@ -1502,6 +1522,11 @@ public partial class EditLayoutDialog : Form, IPickerHost, IPrintTemplateHost
         btnEffectiveColumn.Text = column != null ? ColumnText(column) : "（不使用）";
         foreach (var item in btnEffectiveColumn.DropDownItems.OfType<ToolStripMenuItem>())
             item.Checked = string.Equals(item.Tag as string, column?.Column, StringComparison.OrdinalIgnoreCase);
+        var user = grid.Columns.FirstOrDefault(c => c.Column.Equals(effectiveUserColumn ?? "", StringComparison.OrdinalIgnoreCase));
+        btnEffectiveUserColumn.Text = user != null ? ColumnText(user) : "（不使用）";
+        foreach (var item in btnEffectiveUserColumn.DropDownItems.OfType<ToolStripMenuItem>())
+            item.Checked = string.Equals(item.Tag as string, user?.Column, StringComparison.OrdinalIgnoreCase);
+        lblEffectUserCaption.Enabled = btnEffectiveUserColumn.Enabled = column != null;    // 有生效欄位才有核准人
     }
 
     /// <summary>編輯視窗目前的字型（設定的字型；沒設定就跟畫面一樣）</summary>
@@ -1638,6 +1663,7 @@ public partial class EditLayoutDialog : Form, IPickerHost, IPrintTemplateHost
         target.EditFormWidth = formSize.Width;
         target.EditFormHeight = formSize.Height;
         target.EffectiveColumn = string.IsNullOrEmpty(effectiveColumn) ? null : effectiveColumn;
+        target.EffectiveUserColumn = string.IsNullOrEmpty(effectiveUserColumn) ? null : effectiveUserColumn;
         target.EditBackColor = backColor;
         target.EditFontName = string.IsNullOrWhiteSpace(editFontName) ? null : editFontName;
         target.EditFontSize = editFontSize;

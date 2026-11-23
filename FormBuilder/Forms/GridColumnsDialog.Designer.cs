@@ -169,7 +169,9 @@ namespace FormBuilder
             "勾選框",
             "日期選擇",
             "按鈕",
-            "開窗選取"});
+            "開窗選取",
+            "多欄下拉選單",
+            "時間選擇"});
             this.colCellType.Name = "colCellType";
             this.colCellType.ToolTipText = "Grid 儲存格的輸入方式；自動 = bit 用勾選框、日期用日期選擇，其他用文字框";
             this.colCellType.Width = 90;
@@ -179,7 +181,7 @@ namespace FormBuilder
             this.colCellOptions.DataPropertyName = "CellOptions";
             this.colCellOptions.HeaderText = "選項 / 格式";
             this.colCellOptions.Name = "colCellOptions";
-            this.colCellOptions.ToolTipText = "下拉選單：A=甲類,B=乙類 或 SELECT 值, 顯示 FROM …；勾選框：勾選值/取消值，例如 Y/N；日期選擇：文字欄位的日期格式，例如 yyyyMMdd";
+            this.colCellOptions.ToolTipText = "下拉選單：A=甲類,B=乙類 或 SELECT 值, 顯示 FROM …；多欄下拉選單：SELECT 值, 其他欄位… FROM …（拉下來用表格列出每個欄位）；勾選框：勾選值/取消值，例如 Y/N；日期選擇：文字欄位的日期格式，例如 yyyyMMdd；時間選擇：文字欄位的時間格式，例如 HHmm（預設 HH:mm）";
             this.colCellOptions.Width = 200;
             //
             // colFormula

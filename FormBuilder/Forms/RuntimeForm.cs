@@ -682,7 +682,8 @@ public partial class RuntimeForm : Form, IRecordNavigator
                 && (ButtonRunner.IsGridPicker(b) ? mode == Mode.Detail || InlineDetail
                     : ButtonRunner.IsPicker(b) ? mode is Mode.Insert or Mode.Modify or Mode.Query
                     // 「先存檔再執行」的執行SQL：瀏覽時也能直接對目前這筆執行
-                    : IsActionEnabled(ActionOf(b)) || b.SaveBeforeRun && ActionOf(b) == ButtonAction.執行SQL && canRunSql && HasMasterTable && mode == Mode.Browse && HasCurrent);
+                    : IsActionEnabled(ActionOf(b)) || StandaloneSql(b) && mode == Mode.Browse
+                    || b.SaveBeforeRun &&ActionOf(b) == ButtonAction.執行SQL && canRunSql && HasMasterTable && mode == Mode.Browse && HasCurrent);
         RecalcFormulas();                                  // 進入新增、修改時算出有公式的欄位；查詢時清空計算欄位
         foreach (var (g, grid) in AllGrids()) RunGridAfterChange(g, grid);   // 進入新增、修改時把 Grid 的加總填進資料表欄位
         if (mode == Mode.Detail) details[0].Grid.Focus();
@@ -818,16 +819,7 @@ public partial class RuntimeForm : Form, IRecordNavigator
         {
             try
             {
-                var (prepared, parameters) = Dialect.PrepareUserSql(listDef.ListSql);
-                (listCte, prepared) = SqlList.SplitCte(prepared);      // WITH … AS (…) 放在整句最前面
-                listFrom = SqlList.Subquery(Dialect, prepared);
-                var valueOf = SysParams.With(name =>
-                {
-                    var field = def.Fields.FirstOrDefault(f => f.Column.Equals(name, StringComparison.OrdinalIgnoreCase));
-                    if (field != null) return GetValue(field);
-                    return openParams.TryGetValue(name, out var v) ? v : null;
-                });
-                foreach (var (name, parameter) in parameters) Dialect.AddParam(cmd, parameter, valueOf(name) ?? DBNull.Value);
+                (listCte, listFrom) = PrepareListSql(cmd);
             }
             catch (Exception ex) when (ex is InvalidOperationException or FormatException)
             {
@@ -846,6 +838,54 @@ public partial class RuntimeForm : Form, IRecordNavigator
                         + (orderColumns.Count > 0 ? " ORDER BY " + string.Join(", ", orderColumns) : "")
                         + Dialect.Limit(5000);
         LoadResults(cmd, partial: listFrom == null && skip.Count > 0);
+    }
+
+    /// <summary>
+    /// 單頭清單的「清單 SQL」準備成子查詢：@名稱 參數加到 cmd（畫面欄位、開啟時的傳入參數、系統參數），
+    /// 回傳要放在整句最前面的 WITH（沒有就是空字串）和子查詢（「(SELECT …)」，不含別名）。格式不對丟 InvalidOperationException / FormatException
+    /// </summary>
+    private (string Cte, string Subquery) PrepareListSql(DbCommand cmd)
+    {
+        var (prepared, parameters) = Dialect.PrepareUserSql(listDef.ListSql);
+        string cte;
+        (cte, prepared) = SqlList.SplitCte(prepared);          // WITH … AS (…) 放在整句最前面
+        var valueOf = SysParams.With(name =>
+        {
+            var field = def.Fields.FirstOrDefault(f => f.Column.Equals(name, StringComparison.OrdinalIgnoreCase));
+            if (field != null) return GetValue(field);
+            return openParams.TryGetValue(name, out var v) ? v : null;
+        });
+        foreach (var (name, parameter) in parameters) Dialect.AddParam(cmd, parameter, valueOf(name) ?? DBNull.Value);
+        return (cte, SqlList.Subquery(Dialect, prepared));
+    }
+
+    /// <summary>
+    /// 用主鍵重讀單筆時的單頭來源。單頭 JOIN 的關聯欄位是清單 SQL 帶出來、單頭資料表沒有的欄位時
+    /// （例如清單 SQL 從明細帶出 員工編號，再用 員工編號=工號 JOIN 員工資料），只用單頭資料表會「無效的資料行名稱」：
+    /// 改成「單頭資料表 LEFT JOIN 清單 SQL（用主鍵對應）」包成子查詢當 T0，資料表欄位照舊取資料表的最新值，再補上清單 SQL 才有的欄位。
+    /// 不需要時回傳 ("", null) = 照舊直接用單頭資料表
+    /// </summary>
+    private (string Cte, string From) ReloadSource(DbCommand cmd)
+    {
+        if (string.IsNullOrWhiteSpace(listDef?.ListSql) || !HasKey) return ("", null);
+        var output = SqlList.OutputColumns(listDef.ListSql);
+        if (output == null) return ("", null);                                  // SELECT * 看不出帶出哪些欄位
+        var extra = output.Where(c => !TableHas(c)).ToList();                   // 清單 SQL 才有、資料表沒有的欄位
+        if (extra.Count == 0) return ("", null);
+        // 用得到的單頭 JOIN（跟 MasterFrom 一樣：單頭欄位、清單欄位用到的），關聯欄位有沒有用到清單 SQL 才有的欄位
+        var used = def.Fields.Select(f => f.JoinAlias).Concat(listDef.Columns.Select(c => c.JoinAlias))
+                      .Where(a => !string.IsNullOrEmpty(a)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var extraSet = extra.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        bool needed = def.Joins.Where(j => used.Contains(j.Alias))
+                         .Any(j => j.Links.Any(l => extraSet.Contains(l.Master))
+                                || !string.IsNullOrWhiteSpace(j.OnSql) && extra.Any(c => j.OnSql.Contains(c, StringComparison.OrdinalIgnoreCase)));
+        if (!needed) return ("", null);
+
+        var (cte, list) = PrepareListSql(cmd);
+        const string table = "B0", listAlias = "L0";
+        string on = string.Join(" AND ", def.MasterKeys.Select(k => $"{Dialect.Quote(table)}.{Dialect.Quote(k.Column)} = {Dialect.Quote(listAlias)}.{Dialect.Quote(k.Column)}"));
+        string columns = $"{Dialect.Quote(table)}.*" + string.Concat(extra.Select(c => $", {Dialect.Quote(listAlias)}.{Dialect.Quote(c)}"));
+        return (cte, $"(SELECT {columns} FROM {def.FullTableName}{Dialect.TableAlias(table)} LEFT JOIN {list}{Dialect.TableAlias(listAlias)} ON {on})");
     }
 
     /// <summary>
@@ -1248,6 +1288,13 @@ public partial class RuntimeForm : Form, IRecordNavigator
     /// </summary>
     private void RunCustomSql(ButtonDefinition b) => RunSqlOnSelection(b, b.Sql, quiet: false);
 
+    /// <summary>
+    /// 執行SQL 的 SQL 沒有用到任何 @參數（例如直接 INSERT 一筆）：跟目前這筆無關，清單是空的、還沒查詢時也能在瀏覽中按
+    /// </summary>
+    private bool StandaloneSql(ButtonDefinition b) =>
+        ActionOf(b) == ButtonAction.執行SQL && canRunSql && HasMasterTable
+        && !string.IsNullOrWhiteSpace(b.Sql) && !ButtonRunner.ParameterNames(b.Sql).Any();
+
     /// <summary>true = 存檔時不跳「新增完成」「修改完成」（按鈕「先存檔再執行」：執行完只跳一次「執行完成」）</summary>
     private bool quietSave;
 
@@ -1315,6 +1362,12 @@ public partial class RuntimeForm : Form, IRecordNavigator
         {
             RefreshRows(indexes);
             SetMode(mode);
+        }
+        else if (ok && !editing && HasMasterTable && rows.Count == 0 && checkedSqlRows.Count == 0)
+        {
+            // 沒有對任何一筆執行（例如清單還是空的，SQL 直接 INSERT 一筆）：重新查詢，才看得到新的資料
+            if (lastQuery != null) RefreshResults(null);
+            else RunQuery();
         }
         else if (ok && (!HasMasterTable || checkedSqlRows.Count > 0)) LoadSqlLists();   // SQL 清單的資料可能被 SQL 改過（打勾也一併清掉），重查清單
         // SQL 查出來的值（「SQL 回傳對應」）等重讀完再填進畫面上的欄位，才不會被重讀蓋掉
@@ -2151,7 +2204,9 @@ public partial class RuntimeForm : Form, IRecordNavigator
     {
         using var conn = Dialect.Open(def.ConnectionString);
         using var cmd = Dialect.CreateCommand(conn);
-        cmd.CommandText = $"SELECT {SelectColumns()} FROM {MasterFrom()} WHERE " + AddKeyCondition(cmd, key, GridSql.BaseAlias);
+        // 單頭 JOIN 用到清單 SQL 才有的欄位時，來源改成「資料表 + 清單 SQL」的子查詢（見 ReloadSource）
+        var (cte, from) = ReloadSource(cmd);
+        cmd.CommandText = cte + $"SELECT {SelectColumns()} FROM {MasterFrom(null, from)} WHERE " + AddKeyCondition(cmd, key, GridSql.BaseAlias);
         var table = Dialect.Fill(cmd);
         if (table.Rows.Count <= 1 || like == null || like.RowState is DataRowState.Detached or DataRowState.Deleted)
             return table.Rows.Count > 0 ? table.Rows[0] : null;
@@ -2619,7 +2674,7 @@ public partial class RuntimeForm : Form, IRecordNavigator
                     case DataRowState.Added:
                     {
                         // 空值不寫，讓資料庫預設值生效；關聯欄位一定要寫
-                        var cols = gridDef.Columns.Where(c => !c.IsIdentity && (IsLinkColumn(part, c.Column) || (!c.NoEntry && r[c.Column] != DBNull.Value))).ToList();
+                        var cols = gridDef.Columns.Where(c => !c.IsIdentity && (IsLinkColumn(part, c.Column) || (c.Saves && r[c.Column] != DBNull.Value))).ToList();
                         for (int i = 0; i < cols.Count; i++) d.AddParam(cmd, $"p{i}", r[cols[i].Column]);
                         cmd.CommandText = $"INSERT INTO {table} ({string.Join(", ", cols.Select(c => d.Quote(c.Column)))}) "
                                         + $"VALUES ({string.Join(", ", cols.Select((c, i) => d.Param($"p{i}")))})";
@@ -2627,7 +2682,7 @@ public partial class RuntimeForm : Form, IRecordNavigator
                     }
                     case DataRowState.Modified:
                     {
-                        var cols = gridDef.Columns.Where(c => !c.IsIdentity && !c.NoEntry && !c.IsKey && !IsLinkColumn(part, c.Column)).ToList();
+                        var cols = gridDef.Columns.Where(c => !c.IsIdentity && c.Saves && !c.IsKey && !IsLinkColumn(part, c.Column)).ToList();
                         if (cols.Count == 0) continue;
                         for (int i = 0; i < cols.Count; i++) d.AddParam(cmd, $"p{i}", r[cols[i].Column]);
                         cmd.CommandText = $"UPDATE {table} SET {string.Join(", ", cols.Select((c, i) => $"{d.Quote(c.Column)} = {d.Param($"p{i}")}"))} "
@@ -3056,6 +3111,9 @@ public partial class RuntimeForm : Form, IRecordNavigator
         // 生效 / 取消生效：有「生效欄位 + 日」（例如核准日）就一起寫入現在時間 / 清空
         if (column.Equals(listDef?.EffectiveColumn ?? "", StringComparison.OrdinalIgnoreCase) && TableHas(column + "日"))
             values[column + "日"] = GridDefinition.IsEffectiveValue(value) ? DateTime.Now : DBNull.Value;
+        // 有設定核准人欄位：生效寫入登入帳號、取消生效清空
+        if (column.Equals(listDef?.EffectiveColumn ?? "", StringComparison.OrdinalIgnoreCase) && EffectiveUserColumn is { } userColumn)
+            values[userColumn] = EffectiveUserValue(GridDefinition.IsEffectiveValue(value));
         return UpdateValues(values, doneMessage);
     }
     bool IRecordNavigator.Delete() => DeleteRecord();
@@ -3741,6 +3799,15 @@ public partial class RuntimeForm : Form, IRecordNavigator
         AfterSave(null);
     }
 
+    /// <summary>單頭清單設定的核准人欄位（資料表裡要有這個欄位，跟生效欄位同一欄就不用另外寫）；null = 不使用</summary>
+    private string EffectiveUserColumn =>
+        listDef?.EffectiveUserColumn is { Length: > 0 } c && TableHas(c)
+        && !c.Equals(listDef.EffectiveColumn ?? "", StringComparison.OrdinalIgnoreCase) ? c : null;
+
+    /// <summary>核准人欄位要寫的值：生效 = 登入帳號，取消生效 = NULL</summary>
+    private static object EffectiveUserValue(bool effective) =>
+        effective ? SysContext.User?.UserId ?? Environment.UserName : DBNull.Value;
+
     /// <summary>查詢結果的這一列已經生效（單頭清單有設定生效欄位、且值是生效）</summary>
     private bool IsEffectiveRow(int row)
     {
@@ -3756,6 +3823,7 @@ public partial class RuntimeForm : Form, IRecordNavigator
         string column = listDef.EffectiveColumn;
         if (rows.Count == 0 || !HasKey || string.IsNullOrWhiteSpace(column)) return;
         bool withDate = TableHas(column + "日");                 // 有「核准日」之類的欄位就一起寫入現在時間 / 清空
+        string userColumn = EffectiveUserColumn;                  // 有設定核准人欄位就一起寫入登入帳號 / 清空
         try
         {
             using var conn = Dialect.Open(def.ConnectionString);
@@ -3772,6 +3840,11 @@ public partial class RuntimeForm : Form, IRecordNavigator
                 {
                     Dialect.AddParam(cmd, "d", effective ? DateTime.Now : DBNull.Value);
                     set += $", {Dialect.Quote(column + "日")} = {Dialect.Param("d")}";
+                }
+                if (userColumn != null)
+                {
+                    Dialect.AddParam(cmd, "u", EffectiveUserValue(effective));
+                    set += $", {Dialect.Quote(userColumn)} = {Dialect.Param("u")}";
                 }
                 cmd.CommandText = $"UPDATE {def.FullTableName} SET {set} WHERE " + AddKeyCondition(cmd, KeyOf(row));
                 cmd.ExecuteNonQuery();

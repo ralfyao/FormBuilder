@@ -422,6 +422,7 @@ public static class InputHelper
                     shownDates.Add(c, Tuple.Create(c.Text, dateValue));
                 }
                 else if (!isNull && value is decimal or double or float && thousandInputs.TryGetValue(c, out _)) c.Text = TypeHelper.Thousands(value);
+                else if (!isNull && value is TimeSpan time) c.Text = TypeHelper.FormatTime(time);     // time 欄位顯示 HH:mm
                 else c.Text = isNull ? "" : Convert.ToString(value);
                 break;
         }

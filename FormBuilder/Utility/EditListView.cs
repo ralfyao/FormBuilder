@@ -236,7 +236,7 @@ public class EditListView
                 case DataRowState.Added:
                 {
                     // 空值不寫，讓資料庫預設值生效；關聯欄位一定要寫
-                    var cols = own.Where(c => IsLinkColumn(c.Column) || (!c.NoEntry && r[c.Column] != DBNull.Value)).ToList();
+                    var cols = own.Where(c => IsLinkColumn(c.Column) || (c.Saves && r[c.Column] != DBNull.Value)).ToList();
                     for (int i = 0; i < cols.Count; i++) d.AddParam(cmd, $"p{i}", r[cols[i].Column]);
                     cmd.CommandText = $"INSERT INTO {tableName} ({string.Join(", ", cols.Select(c => d.Quote(c.Column)))}) "
                                     + $"VALUES ({string.Join(", ", cols.Select((c, i) => d.Param($"p{i}")))})";
@@ -244,7 +244,7 @@ public class EditListView
                 }
                 case DataRowState.Modified:
                 {
-                    var cols = own.Where(c => !c.NoEntry && !c.IsKey && !IsLinkColumn(c.Column)).ToList();
+                    var cols = own.Where(c => c.Saves && !c.IsKey && !IsLinkColumn(c.Column)).ToList();
                     if (cols.Count == 0) continue;
                     for (int i = 0; i < cols.Count; i++) d.AddParam(cmd, $"p{i}", r[cols[i].Column]);
                     cmd.CommandText = $"UPDATE {tableName} SET {string.Join(", ", cols.Select((c, i) => $"{d.Quote(c.Column)} = {d.Param($"p{i}")}"))} "
