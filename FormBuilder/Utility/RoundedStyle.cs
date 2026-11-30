@@ -332,6 +332,61 @@ public class RoundButton : Button
     }
 }
 
+/// <summary>文字標籤的外框、底色、直書（執行畫面的 ValueLabel 與設計畫面的示意共用，外觀才會一致）</summary>
+public static class TextLabelLook
+{
+    /// <summary>有沒有需要自己畫的外觀（沒有外框也不是直書時用 Label 原本的畫法）</summary>
+    public static bool IsCustom(LabelBorder border, bool vertical) => border != LabelBorder.無 || vertical;
+
+    /// <summary>凸起沒設底色時用按鈕的灰色；其他沒設底色 = 透明（Empty）</summary>
+    public static Color FillOf(Color back, LabelBorder border) =>
+        !back.IsEmpty && back.A == 255 ? back : border == LabelBorder.凸起 ? SystemColors.Control : Color.Empty;
+
+    public static void Draw(Graphics g, Rectangle rect, string text, Font font, Color foreColor, Color fill,
+                            LabelBorder border, bool vertical, LabelAlign align)
+    {
+        if (rect.Width <= 0 || rect.Height <= 0) return;
+        if (!fill.IsEmpty) using (var brush = new SolidBrush(fill)) g.FillRectangle(brush, rect);
+        switch (border)
+        {
+            case LabelBorder.凸起: ControlPaint.DrawBorder3D(g, rect, Border3DStyle.Raised); break;
+            case LabelBorder.凹陷: ControlPaint.DrawBorder3D(g, rect, Border3DStyle.Sunken); break;
+            case LabelBorder.實線: ControlPaint.DrawBorder(g, rect, Color.Gray, ButtonBorderStyle.Solid); break;
+        }
+        int inset = border == LabelBorder.無 ? 0 : border == LabelBorder.實線 ? 2 : 3;
+        var inner = Rectangle.Inflate(rect, -inset, -inset);
+        if (string.IsNullOrEmpty(text) || inner.Width <= 0 || inner.Height <= 0) return;
+
+        if (!vertical)
+        {
+            var h = align switch { LabelAlign.置中 => TextFormatFlags.HorizontalCenter, LabelAlign.靠右 => TextFormatFlags.Right, _ => TextFormatFlags.Left };
+            TextRenderer.DrawText(g, text, font, Rectangle.Inflate(inner, -2, 0), foreColor,
+                h | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+            return;
+        }
+
+        // 直書：一個字一行，水平置中；整串的上下位置依文字對齊（靠左 = 靠上、靠右 = 靠下），放不下的字截掉
+        var chars = System.Globalization.StringInfo.GetTextElementEnumerator(text);
+        var list = new List<string>();
+        while (chars.MoveNext()) list.Add((string)chars.Current);
+        int lineHeight = Math.Max(1, font.Height + 1);
+        int fit = Math.Min(list.Count, Math.Max(1, inner.Height / lineHeight));
+        int total = fit * lineHeight;
+        int y = align switch
+        {
+            LabelAlign.置中 => inner.Y + (inner.Height - total) / 2,
+            LabelAlign.靠右 => inner.Bottom - total,
+            _ => inner.Y + 2,
+        };
+        var state = g.Save();
+        g.SetClip(inner);
+        for (int i = 0; i < fit; i++, y += lineHeight)
+            TextRenderer.DrawText(g, list[i], font, new Rectangle(inner.X, y, inner.Width, lineHeight), foreColor,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+        g.Restore(state);
+    }
+}
+
 /// <summary>設計畫面上的輸入框示意：圓角框 + 灰字（外面露出父控制項的底色）</summary>
 public class RoundedInputPreview : Label
 {
@@ -344,6 +399,10 @@ public class RoundedInputPreview : Label
     /// <summary>Plain 時文字的水平對齊（文字標籤的「文字對齊」）</summary>
     public LabelAlign PlainAlign { get; set; }
 
+    /// <summary>Plain 時的外框、直書（文字標籤的「外框」「直書」）</summary>
+    public LabelBorder PlainBorder { get; set; }
+    public bool PlainVertical { get; set; }
+
     public RoundedInputPreview()
     {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
@@ -355,6 +414,17 @@ public class RoundedInputPreview : Label
 
     protected override void OnPaint(PaintEventArgs e)
     {
+        if (Plain && TextLabelLook.IsCustom(PlainBorder, PlainVertical))
+        {
+            TextLabelLook.Draw(e.Graphics, ClientRectangle, Text, Font, ForeColor, TextLabelLook.FillOf(Fill, PlainBorder),
+                               PlainBorder, PlainVertical, PlainAlign);
+            if (PlainBorder == LabelBorder.無)            // 沒有外框時設計畫面照樣畫虛線，看得到範圍
+            {
+                using var dotted = new Pen(Color.Silver) { DashStyle = System.Drawing.Drawing2D.DashStyle.Dot };
+                e.Graphics.DrawRectangle(dotted, 0, 0, Width - 1, Height - 1);
+            }
+            return;
+        }
         if (Plain)
         {
             if (!Fill.IsEmpty) using (var brush = new SolidBrush(Fill)) e.Graphics.FillRectangle(brush, ClientRectangle);

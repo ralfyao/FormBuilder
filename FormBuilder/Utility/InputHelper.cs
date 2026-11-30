@@ -57,7 +57,30 @@ public sealed class ValueLabel : Label
             value ??= "";
             Value = value == caption ? "" : value;
             base.Text = Value == "" || caption == "" ? (Value == "" ? caption : Value) : caption + "：" + Value;
+            Invalidate();
         }
+    }
+
+    /// <summary>外框、直書（文字標籤的「外框」「直書」）；文字對齊（直書時是上下位置）</summary>
+    public LabelBorder Border { get; init; }
+    public bool Vertical { get; init; }
+    public LabelAlign Align { get; init; }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        if (!TextLabelLook.IsCustom(Border, Vertical))
+        {
+            base.OnPaint(e);
+            return;
+        }
+        TextLabelLook.Draw(e.Graphics, ClientRectangle, Text, Font, Enabled ? ForeColor : SystemColors.GrayText,
+                           TextLabelLook.FillOf(BackColor, Border), Border, Vertical, Align);
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        if (TextLabelLook.IsCustom(Border, Vertical)) Invalidate();
     }
 }
 
@@ -101,7 +124,7 @@ public static class InputHelper
                 return CreateDatePicker(f);
             case InputKind.文字標籤:
                 // 文字標籤：沒有值顯示「標籤」，公式、SQL 的回傳對應帶進值時顯示「標籤：值」，沒有標籤就只顯示值（ValueLabel）
-                var label = new ValueLabel(f.Label);
+                var label = new ValueLabel(f.Label) { Border = f.LabelBorder, Vertical = f.Vertical, Align = f.TextAlignment };
                 label.Text = f.Label ?? "";
                 label.AutoEllipsis = true;
                 label.BackColor = Color.Transparent;

@@ -328,11 +328,11 @@ public class FieldDefinitionConverter : TypeConverter
         var f = value as FieldDefinition;
         bool hideOwner = f is not { OwnerTable.Length: > 0 };
         bool hideVariable = f is not { IsCalculated: true };       // 變數名稱只有工具箱加入的元件（計算欄位、文字標籤）可以改
-        bool hideAlign = f is not { IsTextLabel: true };            // 文字對齊只有文字標籤有
+        bool hideAlign = f is not { IsTextLabel: true };            // 文字對齊、外框、直書只有文字標籤有
         return new PropertyDescriptorCollection(all.Cast<PropertyDescriptor>()
             .Where(p => !(hideOwner && p.Name == nameof(FieldDefinition.OwnerTable))
                      && !(hideVariable && p.Name == nameof(FieldDefinition.VariableName))
-                     && !(hideAlign && p.Name == nameof(FieldDefinition.TextAlignment))).ToArray());
+                     && !(hideAlign && p.Name is nameof(FieldDefinition.TextAlignment) or nameof(FieldDefinition.LabelBorder) or nameof(FieldDefinition.Vertical))).ToArray());
     }
 }
 
@@ -429,8 +429,17 @@ public class FieldDefinition : IPickerField
     public string Label { get; set; }
 
     [Category("畫面"), DisplayName("文字對齊"), DefaultValue(LabelAlign.靠左),
-     Description("文字標籤的文字在框裡靠左、置中或靠右；要跟上下欄位的標籤（靠右）對齊時選靠右，再把框的右緣對齊欄位標籤的右緣")]
+     Description("文字標籤的文字在框裡靠左、置中或靠右；要跟上下欄位的標籤（靠右）對齊時選靠右，再把框的右緣對齊欄位標籤的右緣。"
+               + "勾了「直書」時改成上下的位置：靠左 = 靠上、置中 = 上下置中、靠右 = 靠下")]
     public LabelAlign TextAlignment { get; set; }
+
+    [Category("外觀"), DisplayName("外框"), DefaultValue(LabelBorder.無),
+     Description("文字標籤的外框：無、凸起（像按鈕，左上亮、右下暗）、凹陷、實線。凸起沒設「底色」時用灰色的按鈕底色；要調整外框大小，在設計畫面上拖右邊緣、下邊緣")]
+    public LabelBorder LabelBorder { get; set; }
+
+    [Category("外觀"), DisplayName("直書"), DefaultValue(false),
+     Description("True = 文字由上往下一個字一個字排（例如放在多行輸入框左邊的長條標籤）。請在設計畫面上把框拉窄、拉高；上下位置用「文字對齊」（靠左 = 靠上、置中、靠右 = 靠下），字放不下時會被截掉")]
+    public bool Vertical { get; set; }
 
     [Category("畫面"), DisplayName("X")]
     public int X { get; set; }
@@ -631,7 +640,7 @@ public class FieldDefinition : IPickerField
     public string BackColorHtml { get; set; }
 
     [JsonIgnore, Category("外觀"), DisplayName("底色"), DefaultValue(typeof(Color), ""),
-     Description("輸入框的底色；沒設定（Empty）就是預設的白底。在屬性上按右鍵選「重設」可以還原。日期選擇只有外框會變色")]
+     Description("輸入框的底色（文字標籤就是整個框的底色）；沒設定（Empty）就是預設的白底（文字標籤是透明）。在屬性上按右鍵選「重設」可以還原。日期選擇只有外框會變色")]
     public Color BackColor
     {
         get => ColorText.Parse(BackColorHtml);
@@ -1222,6 +1231,18 @@ public enum LabelAlign
     靠左,
     置中,
     靠右,
+}
+
+/// <summary>文字標籤的外框</summary>
+public enum LabelBorder
+{
+    無,
+    /// <summary>立體凸起（左上亮、右下暗，像按鈕）</summary>
+    凸起,
+    /// <summary>立體凹陷（左上暗、右下亮）</summary>
+    凹陷,
+    /// <summary>一條灰色實線</summary>
+    實線,
 }
 
 /// <summary>按鈕需要的權限（對應「使用者、角色與權限」的五個勾選欄），可以複選</summary>

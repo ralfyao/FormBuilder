@@ -51,14 +51,17 @@ public class FieldBox : DesignBox
         caption.Visible = !Field.IsTextLabel;
         input.Plain = Field.IsTextLabel;
         input.PlainAlign = Field.TextAlignment;
+        input.PlainBorder = Field.IsTextLabel ? Field.LabelBorder : LabelBorder.無;
+        input.PlainVertical = Field.IsTextLabel && Field.Vertical;
         caption.Text = Field.Label;
         caption.ForeColor = Field.LabelColorOr(ColorText.LabelColor(Parent?.BackColor ?? Color.Empty));     // 有設標籤字體顏色就用它；沒有時畫面底色深改白字
         caption.Font = FontPick.IsSet(Field.FontName, Field.LabelFontSize) ? LabelGeometry.Font(Field, Font) : null;   // null = 跟畫面字型一樣
         caption.SetBounds(0, 0, labelWidth, LabelGeometry.Height(caption.Font, InputHeight));   // 跟執行時一樣：字放大時標籤跟著變高，文字對齊輸入框中間
         // 有設提示文字就顯示提示文字（跟執行時看到的一樣），沒有就顯示欄位名稱
         // 計算欄位顯示公式（沒有欄位名稱可以看）；資料表欄位設了公式就標 [公式]
-        // 文字標籤靠右時變數名稱放前面，標籤文字才會貼著右緣（跟執行時的位置一樣）
-        input.Text = Field.IsTextLabel ? (Field.TextAlignment == LabelAlign.靠右 ? $"[{Field.Column}]  {Field.Label}" : $"{Field.Label}  [{Field.Column}]") : Field.IsVariable && !Field.HasFormula ? $"[{Field.Column}] 自建"
+        // 文字標籤靠右時變數名稱放前面，標籤文字才會貼著右緣（跟執行時的位置一樣）；直書只顯示標籤文字（變數名稱看屬性面板）
+        input.Text = Field.IsTextLabel && Field.Vertical ? Field.Label
+                   : Field.IsTextLabel ? (Field.TextAlignment == LabelAlign.靠右 ? $"[{Field.Column}]  {Field.Label}" : $"{Field.Label}  [{Field.Column}]") : Field.IsVariable && !Field.HasFormula ? $"[{Field.Column}] 自建"
                       : (Field.IsCalculated ? "= " + (Field.HasFormula ? Field.Formula : "（還沒設公式）")
                       : string.IsNullOrEmpty(Field.Placeholder) ? Field.Column : Field.Placeholder)
                    + (Field.HasFormula && !Field.IsCalculated ? " [公式]" : "")
