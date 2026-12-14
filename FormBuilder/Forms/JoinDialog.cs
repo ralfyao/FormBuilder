@@ -57,6 +57,7 @@ public partial class JoinDialog : Form
         pickTable.Columns.Add("Header", typeof(string));
         dgvPick.DataSource = pickTable;
         dgvLinks.DataError += (s, e) => e.Cancel = true;
+        SetupLinkDelete();
 
         txtFilter.TextChanged += (s, e) => FillTables();
         lstTables.SelectedIndexChanged += (s, e) => OnTableSelected();
@@ -78,10 +79,50 @@ public partial class JoinDialog : Form
         Text = linkText == null ? $"單頭 JOIN {schema}.{table}：設定關聯條件、勾選要放到單頭的欄位" : $"單頭 JOIN {schema}.{table}：修改關聯條件";
         lblTables.Text = "1. 要 JOIN 的資料表（拖過來的欄位所屬的資料表）";
         txtFilter.Enabled = lstTables.Enabled = false;
-        linkGroup.Text = "2. 關聯條件（單頭的欄位 = 關聯資料表的欄位，可以多組）";
+        linkGroup.Text = "2. 關聯條件（單頭的欄位 = 關聯資料表的欄位，可以多組；不要的按「刪除」，最後一列可自己新增）";
         colLocal.HeaderText = "單頭欄位";
         pickGroup.Text = linkText == null ? "3. 勾選要放到單頭的欄位（都是只顯示，不會寫回資料庫）" : "3. 要再放到單頭的欄位（可以不勾，只改關聯條件）";
         lblHint.Text = "LEFT JOIN：單頭的每一筆都會顯示，對不到關聯資料的欄位是空白";
+    }
+
+    /// <summary>
+    /// 關聯條件可以逐列刪除：每列最後有「刪除」按鈕，也可以選列後按 Delete。
+    /// 預設推測出來的條件照樣先列出來，不要的再刪；最後一列（新增用的空白列）可以自己加條件
+    /// </summary>
+    private void SetupLinkDelete()
+    {
+        var colDelete = new DataGridViewButtonColumn
+        {
+            Name = "colDelete",
+            HeaderText = "",
+            Text = "刪除",
+            UseColumnTextForButtonValue = true,
+            Width = 56,
+            FlatStyle = FlatStyle.Flat,
+        };
+        dgvLinks.Columns.Add(colDelete);
+        linkGroup.Text += "；不要的按「刪除」，最後一列可自己新增";
+        dgvLinks.AllowUserToDeleteRows = true;
+        dgvLinks.AllowUserToAddRows = true;
+
+        dgvLinks.CellContentClick += (s, e) =>
+        {
+            if (e.RowIndex < 0 || e.ColumnIndex != colDelete.Index) return;
+            var row = dgvLinks.Rows[e.RowIndex];
+            if (row.IsNewRow) return;                      // 新增用的空白列沒東西可刪
+            dgvLinks.EndEdit();
+            dgvLinks.CurrentCell = null;                   // 先離開這一列，避免刪掉正在編輯的列出錯
+            if (row.DataBoundItem is DataRowView view) view.Row.Delete();
+            else dgvLinks.Rows.Remove(row);
+            linkTable.AcceptChanges();
+        };
+        // 不顯示新增列上的「刪除」按鈕
+        dgvLinks.CellPainting += (s, e) =>
+        {
+            if (e.RowIndex < 0 || e.ColumnIndex != colDelete.Index || !dgvLinks.Rows[e.RowIndex].IsNewRow) return;
+            e.PaintBackground(e.CellBounds, false);
+            e.Handled = true;
+        };
     }
 
     private void LoadTables()

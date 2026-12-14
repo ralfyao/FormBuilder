@@ -43,6 +43,46 @@ public static class SchemaReader
         return tables;
     }
 
+    /// <summary>
+    /// 一次讀出所有資料表的欄位名稱（給左側「篩選欄位」找哪些資料表有這個欄位用），key = schema.table。
+    /// SQL Server 會連欄位說明（MS_Description）一起讀，也可以用說明找
+    /// </summary>
+    public static Dictionary<string, List<string>> GetAllColumnNames(string connectionString)
+    {
+        var d = DbDialect.Of(connectionString);
+        var result = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        using var conn = d.Open(connectionString);
+        using var cmd = d.CreateCommand(conn, d.Kind switch
+        {
+            DbKind.Oracle => @"
+                SELECT c.OWNER, c.TABLE_NAME, c.COLUMN_NAME, NULL
+                  FROM ALL_TAB_COLUMNS c
+                  JOIN ALL_USERS u ON u.USERNAME = c.OWNER
+                 WHERE u.ORACLE_MAINTAINED = 'N'",
+            DbKind.MySql => @"
+                SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, COLUMN_COMMENT
+                  FROM information_schema.COLUMNS
+                 WHERE TABLE_SCHEMA = DATABASE()",
+            _ => @"
+                SELECT s.name, t.name, c.name, CAST(ep.value AS nvarchar(4000))
+                  FROM sys.tables t
+                  JOIN sys.schemas s ON s.schema_id = t.schema_id
+                  JOIN sys.columns c ON c.object_id = t.object_id
+                  LEFT JOIN sys.extended_properties ep
+                         ON ep.major_id = c.object_id AND ep.minor_id = c.column_id AND ep.class = 1 AND ep.name = 'MS_Description'",
+        });
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            string key = $"{Convert.ToString(reader.GetValue(0))}.{Convert.ToString(reader.GetValue(1))}";
+            if (!result.TryGetValue(key, out var list)) result[key] = list = new List<string>();
+            list.Add(Convert.ToString(reader.GetValue(2)));
+            string description = reader.IsDBNull(3) ? "" : Convert.ToString(reader.GetValue(3));
+            if (!string.IsNullOrWhiteSpace(description)) list.Add(description);
+        }
+        return result;
+    }
+
     public static List<ColumnInfo> GetColumns(string connectionString, string schema, string table)
     {
         var d = DbDialect.Of(connectionString);

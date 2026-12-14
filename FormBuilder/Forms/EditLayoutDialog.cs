@@ -863,14 +863,14 @@ public partial class EditLayoutDialog : Form, IPickerHost, IPrintTemplateHost
         var field = new FieldDefinition
         {
             Column = c.Column,
-            Label = string.IsNullOrWhiteSpace(c.EditLabel) ? c.Header : c.EditLabel,
+            Label = c.EffectiveEditLabel,
             Placeholder = c.EditPlaceholder,
             FontSize = c.EditFontSize,
             LabelFontSize = c.EditLabelFontSize,
             FontName = c.EditFontName,
             BackColorHtml = c.EditBackColorHtml,
             LabelColorHtml = c.EditLabelColorHtml,
-            LabelWidth = c.EditLabelWidth > 0 ? c.EditLabelWidth : FieldBox.DefaultLabelWidth,
+            LabelWidth = c.EffectiveEditLabelWidth,
             InputType = c.EditInputType,
             Items = c.EditItems,
             ItemsSql = c.EditItemsSql,
@@ -903,7 +903,7 @@ public partial class EditLayoutDialog : Form, IPickerHost, IPrintTemplateHost
         var box = new FieldBox(field);
         placed[c] = box;
         AttachBox(box);
-        if (fresh && c.EditLabelWidth <= 0) box.FitLabelWidth();     // 加進版面後才知道字型
+        if (fresh && c.EditLabelWidth == 0) box.FitLabelWidth();     // 加進版面後才知道字型
         RefreshAvailable();
         UpdateCanvasSize();
         if (select) SetSelection(new[] { box });
@@ -1595,9 +1595,11 @@ public partial class EditLayoutDialog : Form, IPickerHost, IPrintTemplateHost
                 c.EditWidth = box.Field.Width;
                 c.EditHeight = box.Field.Height == FieldDefinition.DefaultHeight ? 0 : box.Field.Height;
                 // 標籤跟 Grid 標題一樣就不另存，之後改 Grid 標題時編輯視窗會跟著變
-                c.EditLabel = box.Field.Label == c.Header ? null : box.Field.Label;
+                // 標籤清空要存成 ""（不顯示標籤），不能存 null，否則讀回來又變成 Grid 標題
+                c.EditLabel = (box.Field.Label ?? "") == (c.Header ?? "") ? null : box.Field.Label ?? "";
                 c.EditPlaceholder = string.IsNullOrEmpty(box.Field.Placeholder) ? null : box.Field.Placeholder;
-                c.EditLabelWidth = box.Field.LabelWidth == FieldBox.DefaultLabelWidth ? 0 : box.Field.LabelWidth;
+                // 0 代表預設寬度，所以標籤寬度拉到 0 要存 -1，讀回來才不會變回預設寬度
+                c.EditLabelWidth = box.Field.LabelWidth == FieldBox.DefaultLabelWidth ? 0 : box.Field.LabelWidth == 0 ? -1 : box.Field.LabelWidth;
                 c.EditInputType = box.Field.InputType;
                 c.EditItems = box.Field.Items;
                 c.EditItemsSql = box.Field.ItemsSql;

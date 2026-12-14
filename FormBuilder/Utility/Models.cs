@@ -1691,10 +1691,18 @@ public class GridColumnDefinition
     public int EditWidth { get; set; }
     /// <summary>編輯視窗的輸入框高度；0 = 預設高度</summary>
     public int EditHeight { get; set; }
-    /// <summary>編輯視窗的欄位標籤；null = 用 Grid 欄位標題</summary>
+    /// <summary>編輯視窗的欄位標籤；null = 用 Grid 欄位標題；"" = 不顯示標籤</summary>
     public string EditLabel { get; set; }
-    /// <summary>編輯視窗的標籤寬度；0 = 預設寬度</summary>
+    /// <summary>編輯視窗的標籤寬度；0 = 預設寬度；-1 = 寬度 0（沒有標籤，輸入框貼齊欄位左緣）</summary>
     public int EditLabelWidth { get; set; }
+
+    /// <summary>編輯視窗實際用的標籤（EditLabel 沒設就用 Grid 標題，設成 "" 就是不顯示標籤）</summary>
+    [JsonIgnore]
+    public string EffectiveEditLabel => EditLabel ?? Header;
+
+    /// <summary>編輯視窗實際用的標籤寬度（0 = 預設寬度，-1 = 0）</summary>
+    [JsonIgnore]
+    public int EffectiveEditLabelWidth => EditLabelWidth > 0 ? EditLabelWidth : EditLabelWidth < 0 ? 0 : FieldBox.DefaultLabelWidth;
     /// <summary>編輯視窗的輸入方式與下拉選單選項（同 FieldDefinition）</summary>
     public InputKind EditInputType { get; set; }
     public string EditItems { get; set; }

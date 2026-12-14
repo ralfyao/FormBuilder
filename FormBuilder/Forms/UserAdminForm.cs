@@ -13,6 +13,7 @@ public partial class UserAdminForm : Form
     private DataTable users;
     private readonly DataTable perms = new();
     private bool loadingRoles;
+    private bool syncing;
 
     /// <summary>權限勾選欄：資料欄名稱、顯示名稱（編修 = 新增、修改、刪除；報表 = 列印）</summary>
     private static readonly (string Name, string Header, string Tip)[] PermFlags =
@@ -42,6 +43,9 @@ public partial class UserAdminForm : Form
         // ---- 角色與權限 ----
         perms.Columns.Add("FormKey", typeof(string));
         perms.Columns.Add("Title", typeof(string));
+        perms.Columns.Add("Display", typeof(string));            // 選單上的名稱，依層級縮排；資料夾前面加 📁
+        perms.Columns.Add("IsFolder", typeof(bool));             // 選單資料夾：勾選 = 底下的畫面全部勾選，不存檔
+        perms.Columns.Add("Depth", typeof(int));
         foreach (var f in PermFlags) perms.Columns.Add(f.Name, typeof(bool));
         perms.Columns.Add("Note", typeof(string));
         perms.Columns.Add("ValidUntil", typeof(DateTime));
@@ -52,11 +56,27 @@ public partial class UserAdminForm : Form
         dgvPerms.KeyDown += (s, e) =>
         {
             if (e.KeyCode == Keys.Delete && dgvPerms.CurrentCell?.OwningColumn.DataPropertyName is "ValidUntil" or "Note"
-                && dgvPerms.CurrentRow?.DataBoundItem is DataRowView v)
+                && dgvPerms.CurrentRow?.DataBoundItem is DataRowView v && v["IsFolder"] is not true)
             {
                 v[dgvPerms.CurrentCell.OwningColumn.DataPropertyName] = DBNull.Value;
                 e.Handled = true;
             }
+        };
+        // 資料夾列只有勾選框能動（註記、職務代理效期屬於畫面）
+        dgvPerms.CellBeginEdit += (s, e) =>
+        {
+            if (e.RowIndex >= 0 && dgvPerms.Columns[e.ColumnIndex].DataPropertyName is "Note" or "ValidUntil"
+                && dgvPerms.Rows[e.RowIndex].DataBoundItem is DataRowView { Row: var row } && row["IsFolder"] is true)
+                e.Cancel = true;
+        };
+        // 資料夾列：粗體、灰底
+        var folderFont = new Font(dgvPerms.Font, FontStyle.Bold);
+        Disposed += (s, e) => folderFont.Dispose();
+        dgvPerms.CellFormatting += (s, e) =>
+        {
+            if (e.RowIndex < 0 || dgvPerms.Rows[e.RowIndex].DataBoundItem is not DataRowView { Row: var row } || row["IsFolder"] is not true) return;
+            e.CellStyle.BackColor = Color.FromArgb(235, 240, 248);
+            e.CellStyle.Font = folderFont;
         };
         lstRoles.SelectedIndexChanged += (s, e) => LoadPerms();
         btnNewRole.Click += (s, e) => NewRole();
@@ -65,11 +85,30 @@ public partial class UserAdminForm : Form
         btnAllPerms.Click += (s, e) => SetAllPerms(true);
         btnNoPerms.Click += (s, e) => SetAllPerms(false);
         btnSavePerms.Click += (s, e) => SavePerms();
+        // 勾選資料夾 = 底下的畫面全部跟著勾；同一個畫面在選單出現兩次時兩列一起變；
         // 勾「編修 / 核准 / 報表 / 輸出」時自動勾「開啟」（沒有開啟權限其他都用不到）
         dgvPerms.CellValueChanged += (s, e) =>
         {
-            if (e.RowIndex < 0 || dgvPerms.Columns[e.ColumnIndex].DataPropertyName is not ("Modify" or "Approve" or "Print" or "Export")) return;
-            if (dgvPerms.Rows[e.RowIndex].DataBoundItem is DataRowView v && v[dgvPerms.Columns[e.ColumnIndex].DataPropertyName] is true) v["Open"] = true;
+            if (syncing || e.RowIndex < 0) return;
+            string flag = dgvPerms.Columns[e.ColumnIndex].DataPropertyName;
+            if (!PermFlags.Any(f => f.Name == flag) || dgvPerms.Rows[e.RowIndex].DataBoundItem is not DataRowView v) return;
+            syncing = true;
+            try
+            {
+                bool on = v[flag] is true;
+                var targets = v["IsFolder"] is true ? FormsUnder(v.Row)
+                            : perms.Rows.Cast<DataRow>().Where(r => r["IsFolder"] is not true && string.Equals((string)r["FormKey"], (string)v["FormKey"], StringComparison.OrdinalIgnoreCase));
+                foreach (var r in targets.ToList())
+                {
+                    r[flag] = on;
+                    if (on && flag != "Open") r["Open"] = true;
+                }
+                RefreshFolders();
+            }
+            finally
+            {
+                syncing = false;
+            }
         };
         dgvPerms.CurrentCellDirtyStateChanged += (s, e) => { if (dgvPerms.IsCurrentCellDirty) dgvPerms.CommitEdit(DataGridViewDataErrorContexts.Commit); };
 
@@ -198,29 +237,87 @@ public partial class UserAdminForm : Form
         dgvPerms.Enabled = btnSavePerms.Enabled = btnAllPerms.Enabled = btnNoPerms.Enabled = role != null;
         if (role == null) return;
         var current = SysDb.LoadRolePermissions(Cs, role.Id);
-        foreach (var f in SysDb.LoadPublished(Cs, "form"))
+        var published = SysDb.LoadPublished(Cs, "form");
+        var titles = published.GroupBy(p => p.FormKey, StringComparer.OrdinalIgnoreCase)
+                              .ToDictionary(g => g.Key, g => g.First().Title ?? g.Key, StringComparer.OrdinalIgnoreCase);
+        var menu = SysDb.LoadMenu(Cs);
+        var listed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void AddFolder(string title, int depth) =>
+            perms.Rows.Add(DBNull.Value, title, new string('　', depth * 2) + "📁 " + title, true, depth, false, false, false, false, false, DBNull.Value, DBNull.Value);
+        void AddForm(string formKey, string title, int depth)
         {
-            var rp = current.GetValueOrDefault(f.FormKey) ?? new RolePermission(FormPermission.None, null, null);
+            var rp = current.GetValueOrDefault(formKey) ?? new RolePermission(FormPermission.None, null, null);
             var p = rp.Permission;
-            perms.Rows.Add(f.FormKey, f.Title ?? f.FormKey, p.Open, p.Modify, p.Approve, p.Print, p.Export,
+            perms.Rows.Add(formKey, title, new string('　', depth * 2) + title, false, depth, p.Open, p.Modify, p.Approve, p.Print, p.Export,
                            (object)rp.Note ?? DBNull.Value, rp.ValidUntil.HasValue ? rp.ValidUntil.Value : DBNull.Value);
         }
+        // 依選單的樹狀順序：資料夾一列，底下的畫面縮排；沒有畫面的資料夾不列
+        void AddMenu(int? parentId, int depth)
+        {
+            foreach (var n in menu.Where(n => n.ParentId == parentId))
+            {
+                if (!n.IsFolder)
+                {
+                    listed.Add(n.FormKey);
+                    AddForm(n.FormKey, n.Title, depth);
+                    continue;
+                }
+                int before = perms.Rows.Count;
+                AddFolder(n.Title, depth);
+                AddMenu(n.Id, depth + 1);
+                if (perms.Rows.Count == before + 1) perms.Rows.RemoveAt(before);
+            }
+        }
+        AddMenu(null, 0);
+        // 沒放進選單、但會從其他畫面開啟的（開窗選取、編輯視窗…）一樣要設權限，列在最後面
+        var others = titles.Where(t => !listed.Contains(t.Key)).OrderBy(t => t.Key, StringComparer.CurrentCulture).ToList();
+        if (others.Count > 0)
+        {
+            AddFolder("（未放進選單的畫面：開窗選取、編輯視窗等）", 0);
+            foreach (var (formKey, title) in others) AddForm(formKey, title, 1);
+        }
+        RefreshFolders();
         perms.AcceptChanges();
-        lblPermHint.Text = $"角色「{role.Name}」對每個已發布畫面的權限（使用者有多個角色時取聯集）";
+        lblPermHint.Text = $"角色「{role.Name}」對選單上每個畫面的權限（勾資料夾 = 底下的畫面全部勾；使用者有多個角色時取聯集）";
     }
 
-    /// <summary>權限表的欄位：畫面代號、名稱、七個權限勾選、註記、職務代理效期（日期選擇）</summary>
+    /// <summary>資料夾列底下（到下一個同層或上層的列為止）的畫面列</summary>
+    private IEnumerable<DataRow> FormsUnder(DataRow folder)
+    {
+        int index = perms.Rows.IndexOf(folder), depth = (int)folder["Depth"];
+        for (int i = index + 1; i < perms.Rows.Count && (int)perms.Rows[i]["Depth"] > depth; i++)
+            if (perms.Rows[i]["IsFolder"] is not true) yield return perms.Rows[i];
+    }
+
+    /// <summary>資料夾的勾選 = 底下的畫面全部都有勾</summary>
+    private void RefreshFolders()
+    {
+        foreach (var folder in perms.Rows.Cast<DataRow>().Where(r => r["IsFolder"] is true).ToList())
+        {
+            var forms = FormsUnder(folder).ToList();
+            foreach (var f in PermFlags)
+            {
+                bool all = forms.Count > 0 && forms.All(r => r[f.Name] is true);
+                if (folder[f.Name] is not bool b || b != all) folder[f.Name] = all;
+            }
+        }
+    }
+
+    /// <summary>權限表的欄位：選單（畫面名稱，依層級縮排）、畫面代號、五個權限勾選、註記、職務代理效期（日期選擇）；不能排序（保持選單順序）</summary>
     private void SetupPermColumns()
     {
         dgvPerms.AutoGenerateColumns = false;
         dgvPerms.Columns.Clear();
-        dgvPerms.Columns.Add(new DataGridViewTextBoxColumn { DataPropertyName = "FormKey", HeaderText = "畫面代號", Width = 150, ReadOnly = true, Frozen = true });
-        dgvPerms.Columns.Add(new DataGridViewTextBoxColumn { DataPropertyName = "Title", HeaderText = "畫面名稱", Width = 150, ReadOnly = true, Frozen = true });
+        dgvPerms.Columns.Add(new DataGridViewTextBoxColumn { DataPropertyName = "Display", HeaderText = "選單 / 畫面名稱", Width = 240, ReadOnly = true, Frozen = true });
+        dgvPerms.Columns.Add(new DataGridViewTextBoxColumn { DataPropertyName = "FormKey", HeaderText = "畫面代號", Width = 150, ReadOnly = true, Frozen = true,
+                                                             DefaultCellStyle = { ForeColor = SystemColors.GrayText } });
         foreach (var (name, header, tip) in PermFlags)
             dgvPerms.Columns.Add(new DataGridViewCheckBoxColumn { DataPropertyName = name, HeaderText = header, Width = 48, ToolTipText = tip });
         dgvPerms.Columns.Add(new DataGridViewTextBoxColumn { DataPropertyName = "Note", HeaderText = "註記", Width = 200, MaxInputLength = 150 });
         dgvPerms.Columns.Add(new CalendarColumn { DataPropertyName = "ValidUntil", HeaderText = "職務代理效期", Width = 110,
                                                   ToolTipText = "過了這天這組權限就失效（例如職務代理到期）；空白 = 不限，按 Delete 清除" });
+        foreach (DataGridViewColumn col in dgvPerms.Columns) col.SortMode = DataGridViewColumnSortMode.NotSortable;
         GridCells.ApplyGridLines(dgvPerms);
     }
 
@@ -235,7 +332,10 @@ public partial class UserAdminForm : Form
         var role = SelectedRole;
         if (role == null) return;
         dgvPerms.EndEdit();
-        var map = perms.Rows.Cast<DataRow>().ToDictionary(r => (string)r["FormKey"],
+        // 資料夾列不存；同一個畫面在選單出現兩次時只存一份
+        var map = perms.Rows.Cast<DataRow>().Where(r => r["IsFolder"] is not true)
+                       .GroupBy(r => (string)r["FormKey"], StringComparer.OrdinalIgnoreCase).Select(g => g.First())
+                       .ToDictionary(r => (string)r["FormKey"],
             // 新增、刪除跟著「編修」（資料庫的新增、刪除欄位存一樣的值）
             r => new RolePermission(new FormPermission((bool)r["Open"], (bool)r["Modify"], (bool)r["Modify"], (bool)r["Modify"], (bool)r["Print"],
                                                        (bool)r["Approve"], (bool)r["Export"]),

@@ -36,6 +36,13 @@ public partial class DesignerForm : Form, IPickerHost, IPrintTemplateHost
     private string connectionString;                       // 由「資料庫連線設定」視窗組成
     private DbKind databaseType;                           // 連線的資料庫類型（SQL Server / Oracle / MySQL）
     private List<(string Schema, string Name)> allTables = new();
+    /// <summary>左側「篩選欄位」：輸入欄位名稱（或說明），只列出有這個欄位的資料表，展開後只列符合的欄位</summary>
+    private readonly TextBox txtColumnFilter = new() { Dock = DockStyle.Top, PlaceholderText = "篩選欄位（欄位名稱或說明，Esc 清除）" };
+    private readonly System.Windows.Forms.Timer columnFilterTimer = new() { Interval = 350 };
+    /// <summary>所有資料表的欄位名稱（含說明），第一次篩選欄位時才讀；換連線時清掉</summary>
+    private Dictionary<string, List<string>> allColumnNames;
+    /// <summary>篩選欄位時最多自動展開幾個資料表（每個要查一次資料庫，太多會慢）</summary>
+    private const int AutoExpandLimit = 30;
 
     /// <summary>
     /// 從選單的資料夾按右鍵「新增表單」開的設計視窗：發布成功時呼叫（代號、名稱），把畫面放進那個資料夾；
@@ -152,6 +159,18 @@ public partial class DesignerForm : Form, IPickerHost, IPrintTemplateHost
 
         // ---- 事件 ----
         txtTableFilter.TextChanged += (s, e) => FillTableList();
+        // 篩選欄位放在「篩選資料表」下面（Dock = Top 依子控制項順序排，要排在 txtTableFilter 之前）
+        tabTables.Controls.Add(txtColumnFilter);
+        tabTables.Controls.SetChildIndex(txtColumnFilter, tabTables.Controls.GetChildIndex(txtTableFilter));
+        txtTableFilter.PlaceholderText = "篩選資料表";
+        columnFilterTimer.Tick += (s, e) => { columnFilterTimer.Stop(); FillTableList(); };
+        txtColumnFilter.TextChanged += (s, e) => { columnFilterTimer.Stop(); columnFilterTimer.Start(); };
+        txtColumnFilter.KeyDown += (s, e) =>
+        {
+            if (e.KeyCode == Keys.Escape) { txtColumnFilter.Clear(); e.SuppressKeyPress = true; }
+            else if (e.KeyCode == Keys.Enter) { columnFilterTimer.Stop(); FillTableList(); e.SuppressKeyPress = true; }
+        };
+        FormClosed += (s, e) => columnFilterTimer.Dispose();
         treeTables.BeforeExpand += (s, e) => LoadColumnNodes(e.Node);
         treeTables.AfterSelect += (s, e) => OnTreeSelect(e.Node);
         // 欄位可以多選：Ctrl 點選加減、Shift 點選一段（同一個資料表裡），選好的一起拖到畫面或雙擊加入
@@ -238,7 +257,7 @@ public partial class DesignerForm : Form, IPickerHost, IPrintTemplateHost
     /// </summary>
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
-        bool typing = txtTableFilter.Focused || propertyGrid.ContainsFocus || columnGrid.ContainsFocus;
+        bool typing = txtTableFilter.Focused || txtColumnFilter.Focused || propertyGrid.ContainsFocus || columnGrid.ContainsFocus;
         if (!UndoHistory.IsEditingText() && keyData == (Keys.Control | Keys.Z))
         {
             UpdateStatus(history.Undo() ? "已復原上一個動作（Ctrl+Y 取消復原）" : "沒有可以復原的動作");
@@ -457,6 +476,7 @@ public partial class DesignerForm : Form, IPickerHost, IPrintTemplateHost
             Cursor = Cursors.WaitCursor;
             allTables = SchemaReader.GetTables(connectionString);
             columnCache.Clear();                               // 可能換了資料庫，欄位要重讀
+            allColumnNames = null;
             columnGrid.SelectedObject = null;
             def.DatabaseType = databaseType;
             def.ConnectionString = connectionString;
@@ -480,15 +500,63 @@ public partial class DesignerForm : Form, IPickerHost, IPrintTemplateHost
     private void FillTableList()
     {
         string keyword = txtTableFilter.Text.Trim();
+        string columnKeyword = txtColumnFilter.Text.Trim();
+        var tables = allTables.Where(t => keyword == "" || t.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase));
+        if (columnKeyword != "")
+        {
+            var names = LoadAllColumnNames();
+            if (names != null)
+                tables = tables.Where(t => names.TryGetValue($"{t.Schema}.{t.Name}", out var cols) &&
+                                           cols.Any(c => c.Contains(columnKeyword, StringComparison.OrdinalIgnoreCase)));
+        }
+        var list = tables.ToList();
+
         treeTables.BeginUpdate();
         treeTables.Nodes.Clear();
-        foreach (var t in allTables.Where(t => keyword == "" || t.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase)))
+        foreach (var t in list)
         {
             var tableNode = new TreeNode($"{t.Schema}.{t.Name}") { Tag = t };
             tableNode.Nodes.Add(LoadingNodeText);      // 先放一個假節點，才會出現可展開的「+」
             treeTables.Nodes.Add(tableNode);
         }
+        // 篩選欄位時直接展開，看得到符合的欄位（資料表太多就不自動展開，自己點開）
+        if (columnKeyword != "" && list.Count <= AutoExpandLimit)
+            foreach (TreeNode node in treeTables.Nodes) node.Expand();
         treeTables.EndUpdate();
+        if (treeTables.Nodes.Count > 0) treeTables.Nodes[0].EnsureVisible();
+        if (columnKeyword != "")
+            UpdateStatus(list.Count > AutoExpandLimit
+                ? $"有欄位符合「{columnKeyword}」的資料表共 {list.Count} 個（超過 {AutoExpandLimit} 個不自動展開，可再篩選資料表）"
+                : $"有欄位符合「{columnKeyword}」的資料表共 {list.Count} 個");
+    }
+
+    /// <summary>所有資料表的欄位名稱（第一次用才讀，之後用快取）；讀不到回傳 null（就不篩欄位）</summary>
+    private Dictionary<string, List<string>> LoadAllColumnNames()
+    {
+        if (allColumnNames != null) return allColumnNames;
+        if (string.IsNullOrWhiteSpace(connectionString)) return null;
+        try
+        {
+            Cursor = Cursors.WaitCursor;
+            return allColumnNames = SchemaReader.GetAllColumnNames(connectionString);
+        }
+        catch (Exception ex)
+        {
+            UpdateStatus("讀取欄位清單失敗：" + ex.Message);
+            return null;
+        }
+        finally
+        {
+            Cursor = Cursors.Default;
+        }
+    }
+
+    /// <summary>欄位符合「篩選欄位」（名稱或說明）；沒有輸入就全部符合</summary>
+    private bool MatchesColumnFilter(ColumnInfo c)
+    {
+        string kw = txtColumnFilter.Text.Trim();
+        return kw == "" || c.Name.Contains(kw, StringComparison.OrdinalIgnoreCase) ||
+               (!string.IsNullOrWhiteSpace(c.Description) && c.Description.Contains(kw, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>展開資料表時，把假節點換成實際的欄位節點</summary>
@@ -499,7 +567,7 @@ public partial class DesignerForm : Form, IPickerHost, IPrintTemplateHost
         var columns = GetColumnsCached(t.Item1, t.Item2);
         tableNode.Nodes.Clear();
         if (columns == null) return;
-        foreach (var c in columns)
+        foreach (var c in columns.Where(MatchesColumnFilter))
         {
             string type = c.MaxLength > 0 ? $"{c.DataType}({c.MaxLength})" : c.MaxLength == -1 ? $"{c.DataType}(max)" : c.DataType;
             string text = $"{c.Name}  {type}"
@@ -1604,7 +1672,7 @@ public partial class DesignerForm : Form, IPickerHost, IPrintTemplateHost
     /// </summary>
     public void OpenForEditing(string formKey)
     {
-        string path = Path.Combine(EnsureFolder(), formKey + ".json");
+        string path = LocalFileOf(formKey);
         var published = SysContext.Active
             ? SysDb.LoadPublished(SysContext.Connection, "form").FirstOrDefault(p => p.FormKey.Equals(formKey, StringComparison.OrdinalIgnoreCase))
             : null;
@@ -1628,6 +1696,27 @@ public partial class DesignerForm : Form, IPickerHost, IPrintTemplateHost
             }
         }
         LoadFile(path);
+    }
+
+    /// <summary>
+    /// 畫面代號在本機的畫面定義檔：Forms 資料夾（含子資料夾）裡同檔名的檔案，有好幾個用最新存檔的；
+    /// 都沒有就用 Forms 資料夾底下的「代號.json」（新檔）
+    /// </summary>
+    private static string LocalFileOf(string formKey)
+    {
+        string folder = EnsureFolder();
+        try
+        {
+            var found = Directory.EnumerateFiles(folder, formKey + ".json", SearchOption.AllDirectories)
+                                 .Where(f => Path.GetFileNameWithoutExtension(f).Equals(formKey, StringComparison.OrdinalIgnoreCase))
+                                 .OrderByDescending(File.GetLastWriteTime).FirstOrDefault();
+            if (found != null) return found;
+        }
+        catch (Exception)
+        {
+            // 子資料夾讀不到就只用預設位置
+        }
+        return Path.Combine(folder, formKey + ".json");
     }
 
     /// <summary>開啟本機的畫面定義檔</summary>
@@ -1700,8 +1789,15 @@ public partial class DesignerForm : Form, IPickerHost, IPrintTemplateHost
             var done = new List<string> { $"「{PublishTitle(def, key)}」（{key}）第 {version} 版" };
             if (withRelated)
             {
+                var system = SysDb.LoadPublished(cs, "form").ToDictionary(p => p.FormKey, StringComparer.OrdinalIgnoreCase);
                 foreach (var r in related)
                 {
+                    // 系統上的版本比本機檔案新（例如剛從別的視窗發布過）：不要用舊檔蓋回去
+                    if (system.TryGetValue(r.Key, out var onSystem) && onSystem.PublishedAt > File.GetLastWriteTime(r.Path).AddMinutes(1))
+                    {
+                        notes.Add($"畫面「{r.Def.Title ?? r.Key}」（{r.Key}）系統上的第 {onSystem.Version} 版（{onSystem.PublishedAt:yyyy/MM/dd HH:mm}）比本機檔案 {r.Path} 新，沒有覆蓋");
+                        continue;
+                    }
                     done.Add($"「{PublishTitle(r.Def, r.Key)}」（{r.Key}）第 {PublishOne(cs, r.Key, r.Def, r.Path, notes)} 版");
                     if (OpenDesignerOf(r.Path) is { } designer) designer.publishedJson = designer.PublishComparable(designer.def);   // 那個設計視窗關閉時不用再問要不要發布
                 }
@@ -1800,6 +1896,16 @@ public partial class DesignerForm : Form, IPickerHost, IPrintTemplateHost
                 if (!seen.Add(key)) continue;
                 string file = ButtonRunner.ResolvePath(targetForm, folder);
                 if (!File.Exists(file)) file = Path.Combine(folder, key + ".json");
+                // 系統上只認代號（檔名），本機可能有好幾個同名的檔案（例如子資料夾裡的舊檔）：
+                // 有設計視窗正在編輯同代號的畫面就用那個檔；否則跟 Forms 資料夾裡的同名檔比，用比較新的
+                var editing = Application.OpenForms.OfType<DesignerForm>().FirstOrDefault(f => !f.IsDisposed && f.currentFilePath != null && File.Exists(f.currentFilePath)
+                                                                                         && Path.GetFileNameWithoutExtension(f.currentFilePath).Equals(key, StringComparison.OrdinalIgnoreCase));
+                string standard = LocalFileOf(key);
+                string chosen = editing?.currentFilePath
+                                ?? (File.Exists(standard) && (!File.Exists(file) || File.GetLastWriteTime(standard) > File.GetLastWriteTime(file)) ? standard : file);
+                if (File.Exists(file) && !string.Equals(Path.GetFullPath(chosen), Path.GetFullPath(file), StringComparison.OrdinalIgnoreCase))
+                    notes.Add($"按鈕「{b.Text}」指向 {file}，但 {chosen} 比較新（或正在編輯），一併發布用的是後者；建議把按鈕改指向它、刪掉舊檔");
+                file = chosen;
                 if (!File.Exists(file))
                 {
                     notes.Add($"按鈕「{b.Text}」要開啟的畫面「{key}」在本機找不到畫面定義檔，沒有一併發布");
@@ -1839,7 +1945,7 @@ public partial class DesignerForm : Form, IPickerHost, IPrintTemplateHost
             NewForm();
             def = FormDefinition.FromJson(SysDb.LoadContent(SysContext.Connection, key));
             def.FormKey = key;
-            currentFilePath = Path.Combine(EnsureFolder(), key + ".json");
+            currentFilePath = LocalFileOf(key);
             def.SourcePath = currentFilePath;
             if (!string.IsNullOrWhiteSpace(def.ConnectionString)) SetConnection(def.ConnectionString, def.DatabaseType);
             BuildCanvas();

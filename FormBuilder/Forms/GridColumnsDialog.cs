@@ -233,6 +233,32 @@ public partial class GridColumnsDialog : Form
             }
         };
 
+        // ---- 欄位篩選：欄位名稱、標題、群組標題、來源含有輸入的文字才列出來（只是隱藏其他列，順序、設定都不變）----
+        var filterPanel = new Panel { Dock = DockStyle.Top, Height = 30 };
+        var lblFilter = new Label { Text = "篩選欄位：", AutoSize = true, Location = new Point(2, 7) };
+        txtFilter.Location = new Point(lblFilter.PreferredWidth + 4, 3);
+        txtFilter.Width = 220;
+        txtFilter.PlaceholderText = "欄位名稱或標題（Esc 清除）";
+        chkOnlyShown.Location = new Point(txtFilter.Right + 12, 5);
+        chkOnlyShown.AutoSize = true;
+        filterPanel.Controls.AddRange(new Control[] { lblFilter, txtFilter, chkOnlyShown });
+        columnGroup.Controls.Add(filterPanel);                          // 後加的先停靠：篩選列在上面，Grid 填滿其餘
+        txtFilter.TextChanged += (s, e) => ApplyFilter();
+        chkOnlyShown.CheckedChanged += (s, e) => ApplyFilter();
+        txtFilter.KeyDown += (s, e) =>
+        {
+            if (e.KeyCode == Keys.Escape && txtFilter.Text != "") { txtFilter.Clear(); e.Handled = e.SuppressKeyPress = true; }
+            else if (e.KeyCode == Keys.Down && FirstShownRow() >= 0) { dgvColumns.Focus(); e.Handled = true; }
+        };
+        KeyPreview = true;
+        KeyDown += (s, e) =>
+        {
+            if (e.Control && e.KeyCode == Keys.F) { txtFilter.Focus(); txtFilter.SelectAll(); e.Handled = e.SuppressKeyPress = true; }
+        };
+        // 新增 JOIN、自訂欄位、上移下移後重建的列也要套用篩選
+        dgvColumns.RowsAdded += (s, e) => { if (Filtering) BeginInvoke(ApplyFilter); };
+        dgvColumns.DataBindingComplete += (s, e) => { if (Filtering) BeginInvoke(ApplyFilter); };
+
         btnAll.Click += (s, e) => SetAllVisible(true);
         btnNone.Click += (s, e) => SetAllVisible(false);
         btnLayout.Click += (s, e) =>
@@ -571,12 +597,60 @@ public partial class GridColumnsDialog : Form
     }
 
     /// <summary>目前選的欄位上移 / 下移一列（delta = -1 / 1），移完維持選取在同一個欄位</summary>
+    private readonly TextBox txtFilter = new();
+    private readonly CheckBox chkOnlyShown = new() { Text = "只列出勾選顯示的欄位" };
+    private bool applyingFilter;
+
+    private bool Filtering => txtFilter.Text.Trim() != "" || chkOnlyShown.Checked;
+
+    private int FirstShownRow() =>
+        dgvColumns.Rows.Cast<DataGridViewRow>().FirstOrDefault(r => r.Visible)?.Index ?? -1;
+
+    /// <summary>
+    /// 依篩選文字隱藏不符合的列（不是 DataView 篩選：列的索引要跟 columnTable 一致，其他功能都靠索引找資料列）。
+    /// 比對欄位名稱、標題、群組標題、來源（JOIN 的資料表），不分大小寫
+    /// </summary>
+    private void ApplyFilter()
+    {
+        if (applyingFilter || IsDisposed) return;
+        applyingFilter = true;
+        try
+        {
+            dgvColumns.EndEdit();
+            string text = txtFilter.Text.Trim();
+            bool onlyShown = chkOnlyShown.Checked;
+            var current = dgvColumns.CurrentCell;
+            int rowIndex = current?.RowIndex ?? -1;
+            int columnIndex = current != null && current.OwningColumn.Visible ? current.ColumnIndex : colHeader.Index;
+            dgvColumns.CurrentCell = null;                              // 目前所在的列不能隱藏
+            foreach (DataGridViewRow r in dgvColumns.Rows)
+            {
+                if (r.DataBoundItem is not DataRowView v) continue;
+                bool match = (!onlyShown || v["Visible"] is true)
+                             && (text == "" || new[] { "Column", "Header", "HeaderGroup", "Source" }
+                                     .Any(name => Convert.ToString(v[name]).Contains(text, StringComparison.OrdinalIgnoreCase)));
+                if (r.Visible != match) r.Visible = match;
+            }
+            int target = rowIndex >= 0 && rowIndex < dgvColumns.Rows.Count && dgvColumns.Rows[rowIndex].Visible ? rowIndex : FirstShownRow();
+            if (target >= 0) dgvColumns.CurrentCell = dgvColumns[columnIndex, target];
+            int shown = dgvColumns.Rows.Cast<DataGridViewRow>().Count(r => r.Visible);
+            columnGroup.Text = "Grid 欄位（勾選要顯示的欄位；主鍵用來修改、刪除明細）"
+                               + (Filtering ? $"　篩選出 {shown} / {dgvColumns.Rows.Count} 個欄位" : "");
+        }
+        finally
+        {
+            applyingFilter = false;
+        }
+    }
+
     private void MoveRow(int delta)
     {
         dgvColumns.EndEdit();
         if (dgvColumns.CurrentCell == null) return;
         int index = dgvColumns.CurrentCell.RowIndex;
         int target = index + delta;
+        // 篩選中：跳過隱藏的列，移到上一個 / 下一個看得到的欄位的位置
+        while (target >= 0 && target < dgvColumns.Rows.Count && !dgvColumns.Rows[target].Visible) target += delta;
         if (target < 0 || target >= columnTable.Rows.Count) return;
         int columnIndex = dgvColumns.CurrentCell.ColumnIndex;
         var values = columnTable.Rows[index].ItemArray;
@@ -590,7 +664,9 @@ public partial class GridColumnsDialog : Form
     private void SetAllVisible(bool visible)
     {
         dgvColumns.EndEdit();
-        foreach (DataRow row in columnTable.Rows) row["Visible"] = visible;
+        // 篩選中只改篩選出來的欄位
+        foreach (DataGridViewRow r in dgvColumns.Rows)
+            if (r.Visible && r.DataBoundItem is DataRowView v) v["Visible"] = visible;
     }
 
     private void Apply()

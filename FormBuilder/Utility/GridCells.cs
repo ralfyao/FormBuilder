@@ -1418,7 +1418,16 @@ public static class GridCells
     public static void PaintPreview(Graphics g, Control box, IEnumerable<GridColumnDefinition> columns, int headerHeight, int rowHeight, bool selected)
     {
         g.Clear(RoundedStyle.BackgroundOf(box.Parent));            // 圓角外面露出畫面的底色
-        int w = box.Width, h = box.Height;
+        // 跟執行時一樣有下方微陰影：框縮在陰影上面，後面都以框的左上角為原點畫
+        var frame = RoundedStyle.DrawShadow(g, new Rectangle(0, 0, box.Width, box.Height));
+        var state = g.Save();
+        g.TranslateTransform(frame.X, frame.Y);
+        PaintPreviewBody(g, box, columns, headerHeight, rowHeight, selected, frame.Width, frame.Height);
+        g.Restore(state);
+    }
+
+    private static void PaintPreviewBody(Graphics g, Control box, IEnumerable<GridColumnDefinition> columns, int headerHeight, int rowHeight, bool selected, int w, int h)
+    {
         var old = g.SmoothingMode;
         g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
         using var path = RoundedStyle.RoundRect(new RectangleF(0.5f, 0.5f, w - 1f, h - 1f), RoundedStyle.Radius);
@@ -1925,7 +1934,7 @@ public class RoundedGridHost : Panel
         Bounds = grid.Bounds;
         Dock = grid.Dock;
         Anchor = grid.Anchor;
-        Padding = new Padding(1);
+        Padding = new Padding(2, 2, 2, 3);                    // 框線 1 + 陰影留白（下方多 2）
         grid.BorderStyle = BorderStyle.None;
         grid.Dock = DockStyle.Fill;
         Controls.Add(grid);
@@ -1948,7 +1957,7 @@ public class RoundedGridHost : Panel
     protected override void OnPaint(PaintEventArgs e)
     {
         e.Graphics.Clear(RoundedStyle.BackgroundOf(Parent));     // 圓角外面露出父控制項的底色
-        RoundedStyle.DrawBox(e.Graphics, ClientRectangle, Grid.BackgroundColor,
+        RoundedStyle.DrawInputBox(e.Graphics, ClientRectangle, Grid.BackgroundColor,
                              Grid.ContainsFocus ? RoundedStyle.FocusColor : RoundedStyle.BorderColor);
     }
 

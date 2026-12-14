@@ -72,6 +72,40 @@ public static class RoundedStyle
     }
 
     /// <summary>
+    /// 畫輸入框：圓角框 + 下方微陰影。陰影畫在 rect 裡面（框往內縮一點），
+    /// 執行畫面與設計畫面的示意都用這個，大小、外觀才會一致
+    /// </summary>
+    public static void DrawInputBox(Graphics g, Rectangle rect, Color fill, Color border)
+    {
+        DrawBox(g, DrawShadow(g, rect), fill, border);
+    }
+
+    /// <summary>有陰影時框在 rect 裡實際的位置（左右上各縮 1、下面縮 2 留給陰影）</summary>
+    public static Rectangle ShadowedBox(Rectangle rect) =>
+        rect.Width < 6 || rect.Height < 6 ? rect : new Rectangle(rect.X + 1, rect.Y + 1, rect.Width - 2, rect.Height - 3);
+
+    /// <summary>在 rect 裡畫下方微陰影，回傳框要畫的位置（輸入框、Grid 共用）</summary>
+    public static Rectangle DrawShadow(Graphics g, Rectangle rect)
+    {
+        var box = ShadowedBox(rect);
+        if (box == rect) return rect;
+        var old = g.SmoothingMode;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        // 三層半透明往下疊：越靠近框邊重疊越多、越深，往外漸淡
+        using (var shadow = new SolidBrush(Color.FromArgb(14, 0, 0, 0)))
+        {
+            for (int i = 3; i >= 1; i--)
+            {
+                float spread = (i - 1) * 0.5f;
+                using var path = RoundRect(new RectangleF(box.X + 0.5f - spread, box.Y + 0.5f + i, box.Width - 1f + spread * 2, box.Height - 1f), Radius);
+                g.FillPath(shadow, path);
+            }
+        }
+        g.SmoothingMode = old;
+        return box;
+    }
+
+    /// <summary>
     /// 把輸入控制項放進 parent 的 frame 位置，外觀改成圓角：
     /// TextBox、ComboBox、DateTimePicker 會縮在框內、藏掉原本的邊框；勾選框照原樣放
     /// </summary>
@@ -155,7 +189,7 @@ public static class RoundedStyle
                        : input is TextBox ? input.BackColor
                        : SystemColors.Window;
             Color border = input.ContainsFocus ? FocusColor : BorderColor;
-            DrawBox(g, item.Frame, fill, border);
+            DrawInputBox(g, item.Frame, fill, border);
         }
     }
 }
@@ -435,7 +469,7 @@ public class RoundedInputPreview : Label
                 align | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
             return;
         }
-        RoundedStyle.DrawBox(e.Graphics, ClientRectangle, Fill.IsEmpty ? SystemColors.Window : Fill, RoundedStyle.BorderColor);
+        RoundedStyle.DrawInputBox(e.Graphics, ClientRectangle, Fill.IsEmpty ? SystemColors.Window : Fill, RoundedStyle.BorderColor);
         // 拉高的輸入框跟執行時一樣是多行輸入：文字從左上角開始，可以換行
         bool tall = RoundedStyle.IsTall(Height, Font);
         var textRect = tall ? Rectangle.Inflate(ClientRectangle, -8, -6) : Rectangle.Inflate(ClientRectangle, -8, 0);
