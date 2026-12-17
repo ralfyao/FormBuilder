@@ -155,7 +155,7 @@ public partial class RuntimeForm : Form, IRecordNavigator
             if (input is RadioGroup) input.ForeColor = labelColor;
             if (f.IsTextLabel) input.ForeColor = f.LabelColorOr(labelColor);
             InputHelper.ApplyLook(f, input, body.Font);      // 字體大小、底色
-            RoundedStyle.Place(body, input, new Rectangle(f.X + f.LabelWidth + 4, f.Y, Math.Max(f.Width, 30), Math.Max(f.Height, FieldDefinition.DefaultHeight)));   // 圓角外觀
+            RoundedStyle.Place(body, input, new Rectangle(f.X + (f.IsTextLabel ? 0 : f.LabelWidth) + 4, f.Y, Math.Max(f.Width, 30), Math.Max(f.Height, FieldDefinition.DefaultHeight)));   // 圓角外觀
             inputs[f] = input;
         }
         HookVariables();

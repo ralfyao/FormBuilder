@@ -541,7 +541,7 @@ public static class InputHelper
             if (input is RadioGroup) input.ForeColor = labelColor;
             if (f.IsTextLabel) input.ForeColor = f.LabelColorOr(labelColor);
             ApplyLook(f, input, body.Font);                  // 字體大小、底色
-            RoundedStyle.Place(body, input, new Rectangle(f.X + f.LabelWidth + 4, f.Y, Math.Max(f.Width, 30), Math.Max(f.Height, FieldDefinition.DefaultHeight)));   // 圓角外觀
+            RoundedStyle.Place(body, input, new Rectangle(f.X + (f.IsTextLabel ? 0 : f.LabelWidth) + 4, f.Y, Math.Max(f.Width, 30), Math.Max(f.Height, FieldDefinition.DefaultHeight)));   // 圓角外觀
             return input;
         }
     }
@@ -603,7 +603,7 @@ public static class InputHelper
         int w = minWidth, h = 60;
         foreach (var f in fields.SelectMany(f => (f.Copies ?? new List<EditFieldCopy>()).Select(f.ForCopy).Prepend(f)))     // 同步複本也算
         {
-            w = Math.Max(w, f.X + f.LabelWidth + 4 + Math.Max(f.Width, 30) + 30);
+            w = Math.Max(w, f.X + (f.IsTextLabel ? 0 : f.LabelWidth) + 4 + Math.Max(f.Width, 30) + 30);
             h = Math.Max(h, f.Y + Math.Max(f.Height, FieldDefinition.DefaultHeight) + 20);
         }
         return new Size(w, h);

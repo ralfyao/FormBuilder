@@ -632,7 +632,7 @@ public partial class EditLayoutDialog : Form, IPickerHost, IPrintTemplateHost
         }
 
         var size = copy.EditFormSize;
-        int right = fields.Select(f => f.X + f.LabelWidth + f.Width).Concat(copy.EditButtons.Select(b => b.X + b.Width)).Concat(grids.Select(g => g.X + g.Width)).DefaultIfEmpty(400).Max();
+        int right = fields.Select(f => f.X + (f.IsTextLabel ? 0 : f.LabelWidth) + f.Width).Concat(copy.EditButtons.Select(b => b.X + b.Width)).Concat(grids.Select(g => g.X + g.Width)).DefaultIfEmpty(400).Max();
         int bottom = fields.Select(f => f.Y + f.Height).Concat(copy.EditButtons.Select(b => b.Y + b.Height)).Concat(grids.Select(g => g.Y + g.Height)).DefaultIfEmpty(300).Max();
         var form = new FormDefinition
         {
