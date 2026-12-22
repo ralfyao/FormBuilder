@@ -1409,6 +1409,13 @@ public static class GridCells
         return true;
     }
 
+    /// <summary>
+    /// 下拉選單格子原本的值不在選項裡（例如舊資料存名字、選項存工號）：點進格子沒選就離開時 DataGridView 會報「值無效」，
+    /// 格子的值不會被改掉，不用提醒（選了選項裡的值就不會有這個錯誤）
+    /// </summary>
+    public static bool IsUnlistedComboValue(DataGridView grid, DataGridViewDataErrorEventArgs e) =>
+        e.ColumnIndex >= 0 && grid.Columns[e.ColumnIndex] is DataGridViewComboBoxColumn && e.Exception is ArgumentException;
+
     private static readonly Color GridLineColor = Color.FromArgb(218, 218, 218);
 
     /// <summary>

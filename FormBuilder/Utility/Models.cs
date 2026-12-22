@@ -198,9 +198,18 @@ public class FormDefinition
             b.PrintTemplate = Fix(b.PrintTemplate);
         }
         foreach (var f in Fields) f.PickerForm = Fix(f.PickerForm);
-        foreach (var g in Grids) g.OpenForm = Fix(g.OpenForm);
-        foreach (var l in Grids.SelectMany(g => g.EditLists)) l.OpenForm = Fix(l.OpenForm);
+        foreach (var g in Grids) { g.OpenForm = Fix(g.OpenForm); g.OpenFormCases = FixCases(g.OpenFormCases, Fix); }
+        foreach (var l in Grids.SelectMany(g => g.EditLists)) { l.OpenForm = Fix(l.OpenForm); l.OpenFormCases = FixCases(l.OpenFormCases, Fix); }
         foreach (var c in Grids.SelectMany(g => g.Columns.Concat(g.EditLists.SelectMany(l => l.Columns)))) c.EditPickerForm = Fix(c.EditPickerForm);
+    }
+
+    /// <summary>「依條件開啟」每一行的畫面都用 fix 改路徑；畫面都沒改到就照原文（不重新排版使用者寫的文字）</summary>
+    private static string FixCases(string cases, Func<string, string> fix)
+    {
+        if (string.IsNullOrWhiteSpace(cases)) return cases;
+        var list = ButtonRunner.ParseFormCases(cases).Select(c => (c.Condition, c.File, Fixed: fix(c.File), c.Params)).ToList();   // fix 每個只呼叫一次（改代號時會計數）
+        if (list.All(c => c.Fixed == c.File)) return cases;
+        return string.Join(Environment.NewLine, list.Select(c => ButtonRunner.FormatFormCase(c.Condition, c.Fixed, c.Params)));
     }
 
     /// <summary>Grid（含編輯視窗的明細清單）上自訂按鈕欄位的按鈕，與一般欄位的「點擊開啟」</summary>
@@ -235,8 +244,8 @@ public class FormDefinition
             if (count > before) b.TargetFormCases = cases;     // 沒改到就不動（不重新排版使用者寫的文字）
         }
         foreach (var f in Fields) f.PickerForm = Fix(f.PickerForm);
-        foreach (var g in Grids) g.OpenForm = Fix(g.OpenForm);
-        foreach (var l in Grids.SelectMany(g => g.EditLists)) l.OpenForm = Fix(l.OpenForm);
+        foreach (var g in Grids) { g.OpenForm = Fix(g.OpenForm); g.OpenFormCases = FixCases(g.OpenFormCases, Fix); }
+        foreach (var l in Grids.SelectMany(g => g.EditLists)) { l.OpenForm = Fix(l.OpenForm); l.OpenFormCases = FixCases(l.OpenFormCases, Fix); }
         foreach (var c in Grids.SelectMany(g => g.Columns.Concat(g.EditLists.SelectMany(l => l.Columns)))) c.EditPickerForm = Fix(c.EditPickerForm);
         return count;
     }
@@ -697,6 +706,15 @@ public class GridDefinition
      Editor("System.Windows.Forms.Design.FileNameEditor, System.Design", "System.Drawing.Design.UITypeEditor, System.Drawing")]
     public string OpenForm { get; set; }
 
+    [Category("雙擊開啟畫面"), DisplayName("依條件開啟"),
+     Description("依雙擊那一列的欄位值開不同的畫面。每行一組「條件 => 畫面定義檔」，由上往下比對，第一個符合的就開那個畫面；"
+               + "都不符合時開上面的「畫面定義檔」，沒填就開本畫面的編輯視窗。條件寫法同按鈕的「依條件開啟」，例如：\n"
+               + "機台類型 = 'M' => 工令單M.json\n"
+               + "機台類型 IN ('GT', 'FB') => 工令單GT.json | 類別=@機台類型\n"
+               + "設了條件時，符合條件就開那個畫面（即使設計過編輯視窗版面）。按右邊的「…」用視窗設定"),
+     Editor(typeof(FormCasesEditor), typeof(System.Drawing.Design.UITypeEditor))]
+    public string OpenFormCases { get; set; }
+
     [Category("雙擊開啟畫面"), DisplayName("直接開編輯視窗"), DefaultValue(false),
      Description("True = 不打開整個畫面，用「傳入參數」查到的那一筆直接開對方畫面的編輯視窗（對方畫面要有單頭清單），"
                + "例如帳款清單雙擊開收款畫面那張單的編輯視窗；關閉後這邊的清單重新查詢。False = 打開整個畫面")]
@@ -711,11 +729,14 @@ public class GridDefinition
     [Category("編輯視窗"), DisplayName("存回資料表"),
      Description("SQL 清單用（要先在 SQL 清單設定按「編輯視窗版面…」設計編輯視窗）：編輯視窗上跟這張資料表同名的欄位可以修改，"
                + "按「確定」用「主鍵對應」找出那一筆存回去，再重查清單。寫資料表名稱，例如 C-RFQDATAMEMO 或 dbo.C-RFQDATAMEMO；"
-               + "空白 = 編輯視窗只顯示，要改資料用版面上的「執行SQL」按鈕")]
+               + "空白 = 編輯視窗只顯示，要改資料用版面上的「執行SQL」按鈕。\n"
+               + "單頭清單也可以用：清單 SQL JOIN 其他資料表帶出來的欄位（例如工令單 JOIN 產品規格單的 專案負責人）本來只顯示，"
+               + "寫那張表的名稱（例如 產品規格單）後，那張表有同名欄位的就可以在編輯視窗修改，按「確定」跟單頭一起存（同一個交易）；"
+               + "用「主鍵對應」找那一筆，那張表還沒有這一筆時自動新增")]
     public string EditTable { get; set; }
 
     [Category("編輯視窗"), DisplayName("主鍵對應"),
-     Description("SQL 清單的哪個欄位對到資料表的哪個欄位，用來找出要修改的那一筆，用逗號分隔「清單欄位=資料表欄位」，例如 RFQNO=RFQNO, MEMOID=ID。"
+     Description("SQL 清單（或單頭清單的存回資料表）的哪個欄位對到資料表的哪個欄位，用來找出要修改的那一筆，用逗號分隔「清單欄位=資料表欄位」，例如 RFQNO=RFQNO, MEMOID=ID、專案序號=專案序號。"
                + "空白 = 用資料表的主鍵（SQL 的 SELECT 要有同名的欄位）")]
     public string EditKeyText { get; set; }
 
@@ -1179,10 +1200,41 @@ public class EditListDefinition
     [Browsable(false), JsonIgnore]
     public bool IsSqlList => !string.IsNullOrWhiteSpace(Sql);
 
+    [Category("直接修改"), DisplayName("存回資料表"),
+     Description("SQL 清單用：有填時，編輯視窗按「修改」後，清單上跟這張資料表同名的欄位（淡黃底）可以直接改，"
+               + "按「確定」跟編輯視窗一起存，用主鍵對應找出那一筆 UPDATE 回這張表；清單不能新增、刪除列。"
+               + "寫資料表名稱，例如 專案管理紀錄明細 或 dbo.專案管理紀錄明細；空白 = 清單只顯示。\n"
+               + "SQL JOIN 了好幾張表時可以寫好幾張，用分號分隔，每個欄位存回第一張有同名欄位的表，"
+               + "例如：專案管理紀錄明細; 專案管理紀錄表。每張表可以在括號裡寫自己的主鍵對應，例如 專案管理紀錄表(紀錄單號=紀錄單號)，"
+               + "沒寫就用那張表的主鍵。表頭這類好幾列共用的欄位，改一列就是改那一筆，同一次修改裡改成不同的值時不能存檔")]
+    public string EditTable { get; set; }
+
+    [Category("直接修改"), DisplayName("主鍵對應"),
+     Description("「存回資料表」第一張表的主鍵對應（括號裡有寫的話用括號的）：清單的哪個欄位對到資料表的哪個欄位，用來找出要修改的那一筆，"
+               + "用逗號分隔「清單欄位=資料表欄位」，例如 識別碼=識別碼。空白 = 用資料表的主鍵（SQL 的 SELECT 要有同名的欄位，可以不顯示）")]
+    public string EditKeyText { get; set; }
+
+    [Category("直接修改"), DisplayName("可修改的欄位"),
+     Description("哪些欄位可以改，用逗號分隔，例如：回報說明, 管理者審閱, 決議；"
+               + "空白 = 存回資料表裡的欄位都可以改（各表的主鍵、主鍵對應用到的欄位、自動編號除外）")]
+    public string InlineEditColumns { get; set; }
+
+    /// <summary>SQL 清單設了「存回資料表」：修改時可以直接改清單上的欄位</summary>
+    [Browsable(false), JsonIgnore]
+    public bool IsInlineEditSqlList => IsSqlList && !string.IsNullOrWhiteSpace(EditTable);
+
     [Category("雙擊開啟畫面"), DisplayName("畫面定義檔"),
      Description("有設定時，在清單上雙擊一列就開啟這個畫面，並把「傳入參數」帶過去。只寫檔名時，會找跟目前畫面同一個資料夾的檔案"),
      Editor("System.Windows.Forms.Design.FileNameEditor, System.Design", "System.Drawing.Design.UITypeEditor, System.Drawing")]
     public string OpenForm { get; set; }
+
+    [Category("雙擊開啟畫面"), DisplayName("依條件開啟"),
+     Description("依雙擊那一列的欄位值開不同的畫面。每行一組「條件 => 畫面定義檔」，由上往下比對，第一個符合的就開那個畫面；"
+               + "都不符合時開上面的「畫面定義檔」（沒填就提醒）。條件寫法同按鈕的「依條件開啟」，例如：\n"
+               + "機台類型 = 'M' => 工令單M.json\n"
+               + "按右邊的「…」用視窗設定"),
+     Editor(typeof(FormCasesEditor), typeof(System.Drawing.Design.UITypeEditor))]
+    public string OpenFormCases { get; set; }
 
     [Category("雙擊開啟畫面"), DisplayName("傳入參數"),
      Description("雙擊一列時帶給對方畫面的值，用逗號或換行分隔「對方欄位=值」：@清單欄位（雙擊那一列的值，清單上沒有的取視窗上的欄位），"
@@ -1410,8 +1462,9 @@ public class ButtonDefinition
 
     [Category("開啟畫面"), DisplayName("畫面定義檔"),
      Description("動作 = 開啟畫面 時開啟的畫面；動作 = 開啟查詢條件畫面 時當查詢條件畫面（欄位名稱跟本畫面的資料表欄位一樣的才能當條件）。"
-               + "只寫檔名時，會找跟目前畫面同一個資料夾的檔案；存檔時完整路徑會自動改成相對路徑"),
-     Editor("System.Windows.Forms.Design.FileNameEditor, System.Design", "System.Drawing.Design.UITypeEditor, System.Drawing")]
+               + "只寫檔名時，會找跟目前畫面同一個資料夾的檔案；存檔時完整路徑會自動改成相對路徑。"
+               + "空白時按「…」會開一個新的畫面設計視窗，拖資料表、欄位進去設計，存檔後檔名自動填回來"),
+     Editor(typeof(TargetFormEditor), typeof(System.Drawing.Design.UITypeEditor))]
     public string TargetForm { get; set; }
 
     [Category("開啟畫面"), DisplayName("依條件開啟"),

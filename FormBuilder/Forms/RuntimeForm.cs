@@ -1361,7 +1361,15 @@ public partial class RuntimeForm : Form, IRecordNavigator
         if (ok && !editing && HasMasterTable && HasKey && indexes.Count > 0)
         {
             RefreshRows(indexes);
+            if (HasCurrent) ShowCurrent();                 // 畫面上的欄位也換成重讀後的值（例如生效後的核准人、核准日）
             SetMode(mode);
+        }
+        else if (ok && !editing && HasMasterTable && !HasKey && indexes.Count > 0 && lastQuery != null)
+        {
+            // 沒有主鍵、沒辦法只重讀那幾筆：整個重新查詢，停回原本那一筆
+            int keep = current;
+            RefreshResults(null);
+            if (results.Rows.Count > 0) MoveTo(Math.Min(Math.Max(keep, 0), results.Rows.Count - 1));
         }
         else if (ok && !editing && HasMasterTable && rows.Count == 0 && checkedSqlRows.Count == 0)
         {
@@ -1396,8 +1404,9 @@ public partial class RuntimeForm : Form, IRecordNavigator
     /// </summary>
     private void HookSqlListOpen(GridDefinition g, DataGridView grid)
     {
-        var button = ButtonRunner.ListOpenButton(g.Title, g.OpenForm, g.OpenParams, g.OpenAsEditWindow);
-        bool editable = g.HasEditLayout;                  // 設計過編輯視窗版面：雙擊開編輯視窗（優先於雙擊開啟畫面）
+        var button = ButtonRunner.ListOpenButton(g);
+        bool editable = g.HasEditLayout;                  // 設計過編輯視窗版面：雙擊開編輯視窗（優先於雙擊開啟畫面的預設畫面）
+        bool hasCases = ButtonRunner.ParseFormCases(g.OpenFormCases).Any();
         if (button == null && !editable) return;
         grid.CellDoubleClick += (s, e) =>
         {
@@ -1405,19 +1414,22 @@ public partial class RuntimeForm : Form, IRecordNavigator
             if (GridCells.LinkOf(grid, e.ColumnIndex) != null) return;   // 「點擊開啟」的欄位點一下就開了
             if (grid.Rows[e.RowIndex].DataBoundItem is not DataRowView view) return;
             var row = view.Row;
-            if (editable)
-            {
-                EditSqlListRow(g, row);
-                return;
-            }
-            ButtonRunner.OpenForm(button, def.SourcePath, this, name =>
+            object ValueOf(string name)
             {
                 if (row.Table.Columns.Contains(name)) return row[name];
                 var field = def.Fields.FirstOrDefault(f => f.Column.Equals(name, StringComparison.OrdinalIgnoreCase));
                 if (field != null) return GetValue(field);
                 if (HasCurrent && results.Columns.Contains(name)) return results.Rows[current][name];
                 return openParams.TryGetValue(name, out var v) ? v : null;
-            }, onSaved: _ => LoadSqlLists(), connectionString: def.ConnectionString);
+            }
+            // 有編輯視窗版面：只有這一列符合「依條件開啟」的某個條件才開別的畫面（預設的畫面定義檔不算），否則開自己的編輯視窗
+            bool openOther = button != null && (!editable || hasCases && ButtonRunner.HasTarget(new ButtonDefinition { TargetFormCases = g.OpenFormCases }, ValueOf));
+            if (!openOther)
+            {
+                EditSqlListRow(g, row);
+                return;
+            }
+            ButtonRunner.OpenForm(button, def.SourcePath, this, ValueOf, onSaved: _ => LoadSqlLists(), connectionString: def.ConnectionString);
         };
     }
 
@@ -1451,6 +1463,116 @@ public partial class RuntimeForm : Form, IRecordNavigator
             MessageBox.Show($"SQL 清單「{g.Title}」不能直接修改：{ex.Message}", "提醒");
             return new HashSet<string>();
         }
+    }
+
+    /// <summary>
+    /// 單頭清單設了「存回資料表」：清單 SQL 帶出來（單頭資料表沒有）的欄位，那張表有同名欄位的，編輯視窗可以修改，
+    /// 按「確定」時跟單頭一起存回那張表（用「主鍵對應」找那一筆，沒有就新增）。
+    /// 回傳 null = 沒設定；讀資料表結構一次後記住
+    /// </summary>
+    private (string FullTable, string Table, List<(string List, string Table)> Keys, Dictionary<string, GridColumnDefinition> Columns)? extraSave;
+    private bool extraSaveLoaded;
+
+    private (string FullTable, string Table, List<(string List, string Table)> Keys, Dictionary<string, GridColumnDefinition> Columns)? ExtraSave()
+    {
+        if (extraSaveLoaded) return extraSave;
+        extraSaveLoaded = true;
+        if (listDef is not { IsMasterList: true } || string.IsNullOrWhiteSpace(listDef.EditTable)) return null;
+        try
+        {
+            var (schema, table) = SqlListEdit.ResolveTable(def.ConnectionString, listDef.EditTable);
+            var columns = SqlListEdit.Columns(def.ConnectionString, schema, table);
+            // 主鍵對應：「清單欄位=資料表欄位」；空白 = 那張表的主鍵，清單上要有同名欄位
+            var pairs = GridDefinition.ParseLinks(listDef.EditKeyText ?? "");
+            List<(string List, string Table)> keys = pairs.Count > 0
+                ? pairs.Select(p => (p.Master, p.Detail)).ToList()
+                : columns.Where(c => c.IsKey).Select(c => (c.Column, c.Column)).ToList();
+            if (keys.Count == 0) throw new InvalidOperationException($"「{table}」沒有主鍵，請在單頭清單的「主鍵對應」設定「清單欄位=資料表欄位」，例如 專案序號=專案序號。");
+            var keyColumns = keys.Select(k => k.Table).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var byName = columns.Where(c => !c.NoEntry && !keyColumns.Contains(c.Column)).ToDictionary(c => c.Column, StringComparer.OrdinalIgnoreCase);
+            // 只開放清單 SQL 帶出來的欄位（單頭資料表本身的欄位照舊存單頭）
+            var editable = listDef.Columns.Where(c => c.FromListSql && byName.ContainsKey(c.Column))
+                                          .ToDictionary(c => c.Column, c => byName[c.Column], StringComparer.OrdinalIgnoreCase);
+            extraSave = (Dialect.Table(schema, table), table, keys, editable);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"單頭清單的「存回資料表」設定有問題，清單 SQL 帶出來的欄位只能顯示：{ex.Message}", "提醒");
+        }
+        return extraSave;
+    }
+
+    /// <summary>從要存的值裡分出「存回資料表」的欄位（values 會移除那些欄位）</summary>
+    private Dictionary<string, object> SplitExtraValues(Dictionary<string, object> values)
+    {
+        var extra = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+        if (ExtraSave() is not { } info) return extra;
+        foreach (var key in values.Keys.Where(info.Columns.ContainsKey).ToList())
+        {
+            extra[key] = values[key];
+            values.Remove(key);
+        }
+        return extra;
+    }
+
+    /// <summary>
+    /// 把「存回資料表」的欄位存回去：用主鍵對應（值取清單這一列）UPDATE，找不到那一筆就新增（全部都沒填時不新增）。
+    /// 成功後把值寫回查詢結果這一列（重讀單頭不會讀這些欄位）
+    /// </summary>
+    private void SaveExtraValues(System.Data.Common.DbConnection conn, System.Data.Common.DbTransaction tran, DataRow row, Dictionary<string, object> extra)
+    {
+        if (extra.Count == 0 || row == null || ExtraSave() is not { } info) return;
+        var d = Dialect;
+        var missing = info.Keys.Where(k => !row.Table.Columns.Contains(k.List)).Select(k => k.List).ToList();
+        if (missing.Count > 0) throw new InvalidOperationException("「主鍵對應」的清單欄位，清單查詢結果裡沒有：" + string.Join("、", missing));
+        var list = extra.ToList();
+        using (var cmd = d.CreateCommand(conn))
+        {
+            cmd.Transaction = tran;
+            for (int i = 0; i < list.Count; i++) d.AddParam(cmd, $"v{i}", list[i].Value ?? DBNull.Value);
+            cmd.CommandText = $"UPDATE {info.FullTable} SET {string.Join(", ", list.Select((v, i) => $"{d.Quote(v.Key)} = {d.Param($"v{i}")}"))} WHERE "
+                            + SqlListEdit.Where(d, cmd, info.Keys, row);
+            int n = cmd.ExecuteNonQuery();
+            if (n > 1) throw new InvalidOperationException($"「主鍵對應」在「{info.Table}」對到 {n} 筆，請檢查單頭清單的「主鍵對應」。");
+            if (n == 0 && list.Any(v => v.Value is not null and not DBNull && !(v.Value is string s && s.Trim() == "")))
+            {
+                cmd.Parameters.Clear();
+                var names = new List<string>();
+                var values = new List<string>();
+                for (int i = 0; i < info.Keys.Count; i++)
+                {
+                    d.AddParam(cmd, $"k{i}", row[info.Keys[i].List]);
+                    names.Add(d.Quote(info.Keys[i].Table));
+                    values.Add(d.Param($"k{i}"));
+                }
+                for (int i = 0; i < list.Count; i++)
+                {
+                    d.AddParam(cmd, $"v{i}", list[i].Value ?? DBNull.Value);
+                    names.Add(d.Quote(list[i].Key));
+                    values.Add(d.Param($"v{i}"));
+                }
+                cmd.CommandText = $"INSERT INTO {info.FullTable} ({string.Join(", ", names)}) VALUES ({string.Join(", ", values)})";
+                cmd.ExecuteNonQuery();
+            }
+        }
+        Audit.Write(def.FormKey, info.Table, "修改", Audit.KeyText(info.Keys.Select(k => new KeyValuePair<string, object>(k.Table, row[k.List]))),
+                    extra.ToDictionary(v => v.Key, v => Audit.Format(v.Value)));
+    }
+
+    /// <summary>存好後把「存回資料表」的值寫進查詢結果這一列（清單、編輯視窗顯示新的值）</summary>
+    private static void ApplyExtraValues(DataRow row, Dictionary<string, object> extra)
+    {
+        if (row == null) return;
+        foreach (var (column, value) in extra)
+        {
+            if (!row.Table.Columns.Contains(column)) continue;
+            try { row[column] = value ?? DBNull.Value; }
+            catch (Exception ex) when (ex is ArgumentException or FormatException or InvalidCastException)
+            {
+                row[WidenColumn(row.Table.Columns[column])] = value ?? DBNull.Value;
+            }
+        }
+        if (row.RowState == DataRowState.Modified) row.AcceptChanges();
     }
 
     /// <summary>
@@ -2062,9 +2184,11 @@ public partial class RuntimeForm : Form, IRecordNavigator
 
     /// <summary>修改目前這筆單頭（key = 欄位名稱，不含主鍵）；成功後重讀並顯示</summary>
     /// <param name="notify">false = 不跳完成訊息（單身接著存，由單身存檔一起提示）</param>
-    private bool UpdateValues(Dictionary<string, object> values, string doneMessage = "修改完成。", bool notify = true)
+    private bool UpdateValues(Dictionary<string, object> values, string doneMessage = "修改完成。", bool notify = true,
+                              Dictionary<string, object> extra = null)
     {
-        if (values.Count == 0)
+        extra ??= new Dictionary<string, object>();
+        if (values.Count == 0 && extra.Count == 0)
         {
             SetMode(Mode.Browse);
             return true;
@@ -2081,20 +2205,29 @@ public partial class RuntimeForm : Form, IRecordNavigator
             }
             string keyText = HasCurrent && HasKey ? Audit.KeyText(CurrentKey()) : null;
             using var conn = Dialect.Open(def.ConnectionString);
-            using var cmd = Dialect.CreateCommand(conn);
-            var list = values.ToList();
-            for (int i = 0; i < list.Count; i++)
-                Dialect.AddParam(cmd, $"p{i}", list[i].Value);
-            cmd.CommandText = $"UPDATE {def.FullTableName} SET {string.Join(", ", list.Select((v, i) => $"{Dialect.Quote(v.Key)} = {Dialect.Param($"p{i}")}"))} "
-                            + "WHERE " + AddKeyCondition(cmd, CurrentKey());
-            if (cmd.ExecuteNonQuery() == 0)
+            using var tran = conn.BeginTransaction();          // 單頭和「存回資料表」一起存，失敗全部還原
+            if (values.Count > 0)
             {
-                MessageBox.Show("找不到原本的資料，可能已被其他人刪除。", "修改");
-                return false;
+                using var cmd = Dialect.CreateCommand(conn);
+                cmd.Transaction = tran;
+                var list = values.ToList();
+                for (int i = 0; i < list.Count; i++)
+                    Dialect.AddParam(cmd, $"p{i}", list[i].Value);
+                cmd.CommandText = $"UPDATE {def.FullTableName} SET {string.Join(", ", list.Select((v, i) => $"{Dialect.Quote(v.Key)} = {Dialect.Param($"p{i}")}"))} "
+                                + "WHERE " + AddKeyCondition(cmd, CurrentKey());
+                if (cmd.ExecuteNonQuery() == 0)
+                {
+                    tran.Rollback();
+                    MessageBox.Show("找不到原本的資料，可能已被其他人刪除。", "修改");
+                    return false;
+                }
             }
+            SaveExtraValues(conn, tran, HasCurrent ? results.Rows[current] : null, extra);
+            tran.Commit();
             // 生效 / 取消生效也走這裡（doneMessage 是「已生效。」之類）
             string action = doneMessage == "修改完成。" ? "修改" : doneMessage.TrimEnd('。').Replace("已", "");
-            Audit.Write(def.FormKey, def.TableName, action, keyText, Audit.Changes(before, values));
+            if (values.Count > 0) Audit.Write(def.FormKey, def.TableName, action, keyText, Audit.Changes(before, values));
+            if (HasCurrent) ApplyExtraValues(results.Rows[current], extra);
             RefreshCurrentRow();
             ShowCurrent();
             SetMode(Mode.Browse);
@@ -2544,10 +2677,12 @@ public partial class RuntimeForm : Form, IRecordNavigator
         else if (g.AutoFitColumns) GridCells.HookAutoFit(grid);      // 查出資料後欄寬依內容調整
         grid.DataError += (s, e) =>
         {
+            e.ThrowException = false;
             if (GridCells.IgnoreDisplayError(grid, e)) return;     // 下拉選單裡沒有的值：顯示空白，不跳訊息
+            // 只有輸入的值存不進去時才提醒（例如數字欄打了文字）；瀏覽時點到下拉選單對不上的值（顯示、進入格子、切換列）不跳訊息
+            if (grid.ReadOnly || !e.Context.HasFlag(DataGridViewDataErrorContexts.Commit) || GridCells.IsUnlistedComboValue(grid, e)) return;
             string header = grid.Columns[e.ColumnIndex].HeaderText;
             MessageBox.Show($"第 {e.RowIndex + 1} 列「{header}」的格式不正確。", "提醒");
-            e.ThrowException = false;
         };
         return grid;
     }
@@ -2858,20 +2993,25 @@ public partial class RuntimeForm : Form, IRecordNavigator
         }
         // 直接新增的空白列、還沒存的列：在清單上輸入，不開編輯視窗
         if (listDef.AllowInsert && index >= 0 && (index >= results.Rows.Count ? index < listGrid.Rows.Count : IsPendingRow(results.Rows[index]))) return;
-        // 設了「雙擊開啟畫面」：開別的畫面（或它的編輯視窗），不開本畫面的編輯視窗；空白處雙擊照樣開空白的編輯視窗新增
+        // 設了「雙擊開啟畫面」：開別的畫面（或它的編輯視窗），不開本畫面的編輯視窗；空白處雙擊照樣開空白的編輯視窗新增。
+        // 「依條件開啟」依這一列的值選畫面；都不符合、也沒有預設的畫面定義檔，就照樣開本畫面的編輯視窗
         if (index >= 0 && index < results.Rows.Count
-            && ButtonRunner.ListOpenButton(listDef.Title ?? def.Title, listDef.OpenForm, listDef.OpenParams, listDef.OpenAsEditWindow) is { } open)
+            && ButtonRunner.ListOpenButton(listDef, listDef.Title ?? def.Title) is { } open)
         {
-            if (index != current) MoveTo(index);
+            if (index != current) MoveTo(index);              // 先移到這筆，畫面欄位的值才是這一列的
             var row = results.Rows[index];
-            ButtonRunner.OpenForm(open, def.SourcePath, this, name =>
+            object ValueOf(string name)
             {
                 if (row.Table.Columns.Contains(name)) return row[name];
                 var field = def.Fields.FirstOrDefault(f => f.Column.Equals(name, StringComparison.OrdinalIgnoreCase));
                 if (field != null) return GetValue(field);
                 return openParams.TryGetValue(name, out var v) ? v : null;
-            }, onSaved: RefreshResults, connectionString: def.ConnectionString);
-            return;
+            }
+            if (ButtonRunner.HasTarget(open, ValueOf))
+            {
+                ButtonRunner.OpenForm(open, def.SourcePath, this, ValueOf, onSaved: RefreshResults, connectionString: def.ConnectionString);
+                return;
+            }
         }
         // 清單選了多筆、雙擊（或 Enter）的是其中一筆：每筆各開一個編輯視窗
         var rows = SelectedRowIndexes();
@@ -2943,8 +3083,21 @@ public partial class RuntimeForm : Form, IRecordNavigator
             return;
         }
         listDef.EnsureEditLayout();                         // 沒設計過版面時排成一欄
+        var extra = ExtraSave();
         var fields = listDef.EditColumns
-            .Select(c => InputHelper.FromGridColumn(c, c.NoEntry || c.IsIdentity))
+            .Select(c =>
+            {
+                // 清單 SQL 帶出來、「存回資料表」有同名欄位的：可以修改，型別、長度照那張表
+                if (extra is { } info && info.Columns.TryGetValue(c.Column, out var t) && c.FromListSql)
+                {
+                    var f = InputHelper.FromGridColumn(c, false);
+                    f.DataType = t.DataType;
+                    f.MaxLength = t.MaxLength;
+                    f.IsNullable = true;                     // 那張表可能還沒有這一筆，不強制必填
+                    return f;
+                }
+                return InputHelper.FromGridColumn(c, c.NoEntry || c.IsIdentity);
+            })
             .ToList();
         // 主鍵：清單欄位的主鍵設定，加上單頭欄位裡勾了主鍵的
         var keyColumns = def.MasterKeys.Select(k => k.Column).ToList();
@@ -3097,13 +3250,34 @@ public partial class RuntimeForm : Form, IRecordNavigator
         RemoveCurrentRow();
         return false;
     }
-    bool IRecordNavigator.Insert(Dictionary<string, object> values) => InsertValues(values);
+    bool IRecordNavigator.Insert(Dictionary<string, object> values)
+    {
+        values = new Dictionary<string, object>(values, StringComparer.OrdinalIgnoreCase);
+        var extra = SplitExtraValues(values);              // 「存回資料表」的欄位不寫進單頭資料表
+        if (!InsertValues(values)) return false;
+        if (extra.Count == 0 || !HasCurrent) return true;
+        try
+        {
+            using var conn = Dialect.Open(def.ConnectionString);
+            using var tran = conn.BeginTransaction();
+            SaveExtraValues(conn, tran, results.Rows[current], extra);
+            tran.Commit();
+            ApplyExtraValues(results.Rows[current], extra);
+            ShowCurrent();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"單頭已新增，但存回「{listDef?.EditTable}」失敗：{ex.Message}", "錯誤", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        return true;
+    }
     bool IRecordNavigator.QuietSave { get => quietSave; set => quietSave = value; }
     bool IRecordNavigator.Update(Dictionary<string, object> values)
     {
         values = new Dictionary<string, object>(values, StringComparer.OrdinalIgnoreCase);
+        var extra = SplitExtraValues(values);              // 「存回資料表」的欄位另外存回那張表（同一個交易）
         StampUser(values, "修改", update: true);
-        return UpdateValues(values);
+        return UpdateValues(values, extra: extra);
     }
     bool IRecordNavigator.UpdateColumn(string column, object value, string doneMessage)
     {

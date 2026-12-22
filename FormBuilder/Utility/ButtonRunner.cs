@@ -657,15 +657,39 @@ public static class ButtonRunner
     }
 
     /// <summary>清單的「雙擊開啟畫面」轉成「開啟畫面」按鈕；沒設定回傳 null</summary>
-    public static ButtonDefinition ListOpenButton(string title, string openForm, string openParams, bool editWindow = false) =>
-        string.IsNullOrWhiteSpace(openForm) ? null : new ButtonDefinition
+    public static ButtonDefinition ListOpenButton(string title, string openForm, string openParams, bool editWindow = false, string openFormCases = null) =>
+        string.IsNullOrWhiteSpace(openForm) && !ParseFormCases(openFormCases).Any() ? null : new ButtonDefinition
         {
             Text = title,
             Action = ButtonAction.開啟畫面,
-            TargetForm = openForm.Trim(),
+            TargetForm = openForm?.Trim(),
+            TargetFormCases = openFormCases,
             OpenParams = openParams,
             OpenAsEditWindow = editWindow,
         };
+
+    public static ButtonDefinition ListOpenButton(GridDefinition g, string title = null) =>
+        ListOpenButton(title ?? g.Title, g.OpenForm, g.OpenParams, g.OpenAsEditWindow, g.OpenFormCases);
+
+    public static ButtonDefinition ListOpenButton(EditListDefinition l, string title = null) =>
+        ListOpenButton(title ?? l.Title, l.OpenForm, l.OpenParams, false, l.OpenFormCases);
+
+    /// <summary>
+    /// 清單雙擊時這一列有沒有要開的畫面：「依條件開啟」有符合的，或有預設的畫面定義檔。
+    /// 條件寫錯時回傳 true，交給 OpenForm 顯示錯誤訊息
+    /// </summary>
+    public static bool HasTarget(ButtonDefinition b, Func<string, object> valueOf)
+    {
+        if (b == null) return false;
+        try
+        {
+            return !string.IsNullOrWhiteSpace(ChooseTargetForm(b, valueOf).File);
+        }
+        catch (Exception ex) when (ex is EvaluateException or SyntaxErrorException)
+        {
+            return true;
+        }
+    }
 
     /// <summary>
     /// 按鈕的「來源清單」：@名稱 先取那個清單選取那一列（第一個選取的）的值，清單上沒有的交給 fallback。

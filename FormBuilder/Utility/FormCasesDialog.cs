@@ -12,7 +12,15 @@ public class FormCasesEditor : UITypeEditor
 
     public override object EditValue(ITypeDescriptorContext context, IServiceProvider provider, object value)
     {
-        if (context?.Instance is not ButtonDefinition b) return value;      // 多選：直接在屬性面板打字
+        // 按鈕：條件用畫面上的欄位；清單的雙擊開啟畫面：條件用清單那一列的欄位（排前面），也可以用畫面上的欄位
+        (string defaultForm, IEnumerable<string> rowColumns) = context?.Instance switch
+        {
+            ButtonDefinition b => (b.TargetForm, Enumerable.Empty<string>()),
+            GridDefinition g => (g.OpenForm, g.Columns.Select(c => c.Column)),
+            EditListDefinition l => (l.OpenForm, l.Columns.Select(c => c.Column)),
+            _ => (null, null),
+        };
+        if (rowColumns == null) return value;                              // 多選：直接在屬性面板打字
         var owner = Form.ActiveForm;
         IEnumerable<string> locals = null;
         string folder = null;
@@ -22,7 +30,8 @@ public class FormCasesEditor : UITypeEditor
                 locals ??= h.ParamColumns;
                 folder ??= h.PickerFolder;
             }
-        using var dialog = new FormCasesDialog(value as string, b.TargetForm, folder ?? FormDefinition.DefaultFolder, locals ?? Enumerable.Empty<string>());
+        using var dialog = new FormCasesDialog(value as string, defaultForm, folder ?? FormDefinition.DefaultFolder,
+                                               rowColumns.Concat(locals ?? Enumerable.Empty<string>()));
         return dialog.ShowDialog(owner) == DialogResult.OK ? dialog.Cases : value;
     }
 }

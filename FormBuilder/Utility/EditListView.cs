@@ -56,7 +56,8 @@ public class EditListView
         Grid.DataError += (s, e) =>
         {
             e.ThrowException = false;                            // 瀏覽時：格式不符的值顯示空白
-            if (editing && !GridCells.IgnoreDisplayError(Grid, e) && e.Context.HasFlag(DataGridViewDataErrorContexts.Commit))
+            if (editing && !GridCells.IgnoreDisplayError(Grid, e) && e.Context.HasFlag(DataGridViewDataErrorContexts.Commit)
+                && !GridCells.IsUnlistedComboValue(Grid, e))
                 MessageBox.Show($"第 {e.RowIndex + 1} 列「{Grid.Columns[e.ColumnIndex].HeaderText}」的格式不正確。", "提醒");
         };
         GridCells.HookThousands(Grid);                               // 金額欄位顯示千分號
@@ -121,7 +122,7 @@ public class EditListView
         }, connectionString);
         // 輸入方式 = 開窗選取：輸入明細時「…」或 F4 開選取視窗，選的值帶回同一列
         GridCells.HookPickers(Grid, fallback, sourcePath, owner, connectionString);
-        var button = ButtonRunner.ListOpenButton(list.Title ?? list.TableName, list.OpenForm, list.OpenParams);
+        var button = ButtonRunner.ListOpenButton(list, list.Title ?? list.TableName);   // 含「依條件開啟」：依雙擊那一列的值選畫面
         if (button == null) return;
         Grid.CellDoubleClick += (s, e) =>
         {
@@ -147,8 +148,14 @@ public class EditListView
         if (editing && Grid.DataSource is DataTable table) GridCells.RecalcRows(table, list.Columns, name => MasterValueOf?.Invoke(name));
     }
 
-    /// <summary>可以直接輸入明細：資料表清單（不是 SQL 清單）、沒有上層清單、有設關聯欄位</summary>
-    public bool Editable => !list.IsSqlList && parent == null && list.Links.Count > 0;
+    /// <summary>
+    /// 輸入中可以改這個清單：資料表清單（沒有上層清單、有設關聯欄位）可以新增、修改、刪除明細；
+    /// SQL 清單設了「存回資料表」只能修改既有的列（存回那張表）
+    /// </summary>
+    public bool Editable => TableEditable || list.IsInlineEditSqlList;
+
+    /// <summary>資料表清單可以直接輸入明細：不是 SQL 清單、沒有上層清單、有設關聯欄位</summary>
+    private bool TableEditable => !list.IsSqlList && parent == null && list.Links.Count > 0;
 
     private DataTable EditTable => Grid.DataSource as DataTable;
 
@@ -157,6 +164,11 @@ public class EditListView
     /// <summary>進入 / 離開輸入：輸入中清單可以新增、修改、刪除（只顯示、自動編號、JOIN、公式、關聯欄位不能輸入）</summary>
     public void SetEditing(bool on)
     {
+        if (list.IsInlineEditSqlList)
+        {
+            SetSqlEditing(on);
+            return;
+        }
         if (!Editable) return;
         editing = on;
         if (on && EditTable == null) Load(lastValueOf ?? (_ => null));   // 新增中關聯欄位還沒有值：載入空的清單（只要欄位）
@@ -183,12 +195,181 @@ public class EditListView
         return table.Rows.Cast<DataRow>().Where(r => r.RowState != DataRowState.Unchanged).ToList();
     }
 
+    // ================= SQL 清單「存回資料表」：修改時直接改清單上的欄位 =================
+
+    /// <summary>一張存回資料表：資料表、欄位結構、主鍵對應（清單欄位, 資料表欄位）的設定文字</summary>
+    private sealed record SqlTarget(string FullTable, string Table, List<GridColumnDefinition> Columns, string KeyText)
+    {
+        /// <summary>主鍵對應用到的清單欄位與資料表欄位（沒設主鍵對應時是資料表的主鍵）</summary>
+        public IEnumerable<string> KeyNames() =>
+            GridDefinition.ParseLinks(KeyText ?? "").SelectMany(p => new[] { p.Master, p.Detail })
+                .Concat(Columns.Where(c => c.IsKey).Select(c => c.Column));
+    }
+
+    /// <summary>存回資料表（讀資料表結構一次後記住）；第一張表沒在括號裡寫主鍵對應時用「主鍵對應」屬性</summary>
+    private List<SqlTarget> sqlTargets;
+
+    private List<SqlTarget> SqlTargets()
+    {
+        if (sqlTargets != null) return sqlTargets;
+        var d = DbDialect.Of(connectionString);
+        var targets = new List<SqlTarget>();
+        var entries = SqlListEdit.ParseTargets(list.EditTable);
+        for (int i = 0; i < entries.Count; i++)
+        {
+            var (tableText, keyText) = entries[i];
+            var (schema, table) = SqlListEdit.ResolveTable(connectionString, tableText);
+            targets.Add(new SqlTarget(d.Table(schema, table), table, SqlListEdit.Columns(connectionString, schema, table),
+                                      keyText ?? (i == 0 ? list.EditKeyText : null)));
+        }
+        return sqlTargets = targets;
+    }
+
+    /// <summary>
+    /// 可以改的欄位，以及每個欄位存回哪一張表：欄位屬於第一張有同名欄位的存回資料表；
+    /// 任何一張表的主鍵 / 主鍵對應用到的欄位、自動編號、timestamp 不能改；有設「可修改的欄位」就只開放那幾個
+    /// </summary>
+    private Dictionary<string, SqlTarget> SqlEditableColumns()
+    {
+        var targets = SqlTargets();
+        var keyNames = targets.SelectMany(t => t.KeyNames()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var only = (list.InlineEditColumns ?? "").Split(new[] { ',', '，', '、' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                                                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var owners = new Dictionary<string, SqlTarget>(StringComparer.OrdinalIgnoreCase);
+        foreach (var t in targets)
+            foreach (var c in t.Columns.Where(c => !c.NoEntry && !c.IsIdentity && !keyNames.Contains(c.Column) && (only.Count == 0 || only.Contains(c.Column))))
+                owners.TryAdd(c.Column, t);
+        return owners;
+    }
+
+    /// <summary>這次輸入可以改的欄位 → 存回哪一張表（進入輸入時算好）</summary>
+    private Dictionary<string, SqlTarget> sqlEditable = new(StringComparer.OrdinalIgnoreCase);
+
+    private void SetSqlEditing(bool on)
+    {
+        editing = on;
+        sqlEditable = new Dictionary<string, SqlTarget>(StringComparer.OrdinalIgnoreCase);
+        if (on)
+        {
+            try
+            {
+                sqlEditable = SqlEditableColumns();
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"清單「{list.Title ?? list.TableName}」不能直接修改：{ex.Message}", "提醒");
+            }
+        }
+        ApplySqlEditable();
+    }
+
+    /// <summary>依 sqlEditable 開放格子：可以改的淡黃底，其他唯讀；不能新增、刪除列</summary>
+    private void ApplySqlEditable()
+    {
+        bool any = editing && sqlEditable.Count > 0;
+        Grid.AllowUserToAddRows = false;
+        Grid.AllowUserToDeleteRows = false;
+        Grid.ReadOnly = !any && !list.Columns.Any(GridCells.HasAfterSelect);
+        foreach (DataGridViewColumn col in Grid.Columns)
+        {
+            bool can = any && sqlEditable.ContainsKey(col.DataPropertyName);
+            if (col.Tag is GridColumnDefinition c && GridCells.HasAfterSelect(c)) continue;   // 執行後動作的欄位照原本的設定
+            col.ReadOnly = !can;
+            col.DefaultCellStyle.BackColor = can ? Color.LightYellow : Color.Empty;
+            if (can && EditTable is { } t && t.Columns.Contains(col.DataPropertyName)) t.Columns[col.DataPropertyName].ReadOnly = false;
+        }
+    }
+
+    /// <summary>要寫回資料庫的一筆：哪張表、主鍵對應與那一列的值、要改的欄位與新值</summary>
+    private sealed record SqlUpdate(SqlTarget Target, List<(string List, string Table)> Keys, DataRow KeyRow, Dictionary<string, object> Values);
+
+    /// <summary>
+    /// 把改過的列整理成每張表、每一筆（依主鍵）要 UPDATE 的欄位。同一筆被好幾列共用（例如表頭的日期）時合併；
+    /// 同一次修改裡改成不同的值就丟例外，請使用者改成一致
+    /// </summary>
+    private List<SqlUpdate> PlanSqlUpdates(List<DataRow> changed)
+    {
+        var table = EditTable;
+        var updates = new List<SqlUpdate>();
+        foreach (var target in sqlEditable.Values.Distinct())
+        {
+            var keys = SqlListEdit.Keys(target.KeyText, target.Columns, table);
+            var byKey = new Dictionary<string, SqlUpdate>();
+            foreach (var row in changed.Where(r => r.RowState == DataRowState.Modified))
+            {
+                var cols = table.Columns.Cast<DataColumn>().Where(c => sqlEditable.TryGetValue(c.ColumnName, out var owner) && owner == target
+                    && !Equals(row[c, DataRowVersion.Original], row[c, DataRowVersion.Current])).ToList();
+                if (cols.Count == 0) continue;
+                var keyValues = keys.Select(k => row[k.List]).ToList();
+                if (keyValues.Any(v => v == DBNull.Value))
+                    throw new InvalidOperationException($"第 {table.Rows.IndexOf(row) + 1} 列在「{target.Table}」的主鍵（{string.Join("、", keys.Select(k => k.List))}）是空的，找不到要修改的那一筆。");
+                string keyText = string.Join("\u0001", keyValues.Select(v => Convert.ToString(v)));
+                if (!byKey.TryGetValue(keyText, out var update))
+                    byKey[keyText] = update = new SqlUpdate(target, keys, row, new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase));
+                foreach (var c in cols)
+                {
+                    object value = row[c];
+                    if (update.Values.TryGetValue(c.ColumnName, out var other) && !Equals(other, value))
+                        throw new InvalidOperationException(
+                            $"「{target.Table}」{string.Join("、", keys.Select((k, i) => $"{k.List} = {keyValues[i]}"))} 的「{c.ColumnName}」"
+                          + $"在這次修改裡被改成不同的值（{Convert.ToString(other)}、{Convert.ToString(value)}）。同一筆共用這個欄位，請改成一樣的值再存。");
+                    update.Values[c.ColumnName] = value;
+                }
+            }
+            updates.AddRange(byKey.Values);
+        }
+        return updates;
+    }
+
+    /// <summary>SQL 清單上改過的列：每個欄位 UPDATE 回它所屬的存回資料表，用主鍵對應找那一筆，要剛好一筆；同一個交易</summary>
+    private int SaveSqlEdits(List<DataRow> changed)
+    {
+        var updates = PlanSqlUpdates(changed);
+        if (updates.Count == 0) return 0;
+        var d = DbDialect.Of(connectionString);
+        using var conn = d.Open(connectionString);
+        using var tran = conn.BeginTransaction();
+        foreach (var u in updates)
+        {
+            using var cmd = d.CreateCommand(conn);
+            cmd.Transaction = tran;
+            var sets = new List<string>();
+            foreach (var (column, value) in u.Values)
+            {
+                d.AddParam(cmd, $"v{sets.Count}", value ?? DBNull.Value);
+                sets.Add($"{d.Quote(column)} = {d.Param($"v{sets.Count}")}");
+            }
+            // 主鍵用那一列的值找（主鍵對應用到的欄位不開放修改）
+            cmd.CommandText = $"UPDATE {u.Target.FullTable} SET {string.Join(", ", sets)} WHERE " + SqlListEdit.Where(d, cmd, u.Keys, u.KeyRow);
+            int n = cmd.ExecuteNonQuery();
+            if (n == 0) throw new InvalidOperationException($"在「{u.Target.Table}」找不到要修改的那一筆（可能已被其他人刪除，或主鍵對應不對）。");
+            if (n > 1) throw new InvalidOperationException($"主鍵對應在「{u.Target.Table}」對到 {n} 筆，沒有存檔，請檢查「存回資料表」的主鍵對應。");
+        }
+        tran.Commit();
+        EditTable.AcceptChanges();
+        return updates.Count;
+    }
+
     /// <summary>存檔前的檢查：沒有主鍵不能改、刪；顯示在清單上、不允許 NULL 的欄位要填；有問題時提醒並回傳 false</summary>
     public bool ValidatePending()
     {
         var changed = PendingRows();
         if (changed.Count == 0) return true;
         string name = $"明細「{list.Title ?? list.TableName}」";
+        if (list.IsInlineEditSqlList)
+        {
+            // 先確認找得到每一列要存回的那一筆（主鍵對應的欄位都在 SQL 查詢結果裡）、共用的欄位沒有改成不同的值
+            try
+            {
+                PlanSqlUpdates(changed);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"{name}不能存檔：{ex.Message}", "提醒");
+                return false;
+            }
+        }
         if (!list.Columns.Any(c => c.IsKey && !c.IsJoin) && changed.Any(r => r.RowState is DataRowState.Modified or DataRowState.Deleted))
         {
             MessageBox.Show($"{name}沒有設定主鍵，只能新增明細，不能修改或刪除。請按「取消」放棄修改的部分。", "提醒");
@@ -216,6 +397,7 @@ public class EditListView
     {
         var changed = PendingRows();
         if (changed.Count == 0) return 0;
+        if (list.IsInlineEditSqlList) return SaveSqlEdits(changed);
         var table = EditTable;
         foreach (var r in changed.Where(r => r.RowState == DataRowState.Added))
             foreach (var (master, detail) in list.Links)
@@ -357,6 +539,7 @@ public class EditListView
             {
                 // SQL 清單：@名稱 取編輯視窗（或上層清單）的值，沒有的當 NULL
                 Grid.DataSource = SqlList.Load(connectionString, SqlList.Compose(connectionString, list.Sql, list.Columns, list.Joins), valueOf);
+                if (editing && list.IsInlineEditSqlList) ApplySqlEditable();   // 輸入中重新載入：新的資料一樣可以改
                 return;
             }
             var d = DbDialect.Of(connectionString);
@@ -374,7 +557,7 @@ public class EditListView
             var childLinks = children.SelectMany(v => v.list.IsSqlList ? ButtonRunner.ParameterNames(v.list.Sql) : v.list.Links.Select(l => l.Master))
                                      .ToHashSet(StringComparer.OrdinalIgnoreCase);
             visible.AddRange(list.Columns.Where(c => childLinks.Contains(c.Column) && !visible.Contains(c)));
-            if (Editable) visible.AddRange(list.Columns.Where(c => IsLinkColumn(c.Column) && !c.IsJoin && !visible.Contains(c)));   // 新增明細時要帶入關聯欄位
+            if (TableEditable) visible.AddRange(list.Columns.Where(c => IsLinkColumn(c.Column) && !c.IsJoin && !visible.Contains(c)));   // 新增明細時要帶入關聯欄位
             // 本身資料表固定用別名 T0（有 JOIN 時，欄位名稱才不會跟關聯資料表衝突）
             string select = GridSql.Select(d, list.FullTableName(d), visible, list.Joins, links.Count == 0 ? MaxRowsWithoutLink : null);
             if (links.Count == 0)
@@ -404,7 +587,7 @@ public class EditListView
             }
             table = d.Fill(cmd);
             GridCells.FillEmptyFormulas(table, list.Columns, name => MasterValueOf?.Invoke(name));   // 公式欄位沒存值（例如只顯示在畫面的金額）：讀進來就算出來顯示
-            if (Editable) PrepareEditTable(table);
+            if (TableEditable) PrepareEditTable(table);
             Grid.DataSource = table;
         }
         catch (Exception ex)

@@ -21,6 +21,24 @@ public static class SqlListEdit
         return (match.Schema, match.Name);
     }
 
+    /// <summary>
+    /// 編輯視窗 SQL 清單的「存回資料表」可以寫好幾張表，用分號或換行分隔；每張表可以在後面的括號寫自己的主鍵對應，
+    /// 例如：專案管理紀錄明細; 專案管理紀錄表(紀錄單號=紀錄單號)。沒寫括號的 KeyText = null
+    /// </summary>
+    public static List<(string Table, string KeyText)> ParseTargets(string text)
+    {
+        var result = new List<(string, string)>();
+        foreach (var part in (text ?? "").Split(new[] { ';', '；', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            int open = part.IndexOfAny(new[] { '(', '（' });
+            if (open > 0 && (part.EndsWith(")") || part.EndsWith("）")))
+                result.Add((part[..open].Trim(), part[(open + 1)..^1].Trim()));
+            else
+                result.Add((part, null));
+        }
+        return result;
+    }
+
     /// <summary>資料表的欄位（自動編號、timestamp 只顯示）</summary>
     public static List<GridColumnDefinition> Columns(string connectionString, string schema, string table) =>
         SchemaReader.GetColumns(connectionString, schema, table).Select(c => new GridColumnDefinition

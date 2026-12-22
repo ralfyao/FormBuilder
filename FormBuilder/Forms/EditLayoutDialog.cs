@@ -41,6 +41,78 @@ public partial class EditLayoutDialog : Form, IPickerHost, IPrintTemplateHost
     private readonly List<DesignBox> selection = new();
     /// <summary>「資料表」頁籤要用的連線字串；沒有連線時不能加明細清單</summary>
     private readonly string connectionString;
+
+    /// <summary>單頭清單「存回資料表」的欄位名稱（讀一次記住；沒設定或讀不到 = 空的）</summary>
+    private HashSet<string> editTableColumns;
+
+    /// <summary>「存回資料表」「主鍵對應」（按「確定」或「儲存」才寫回 grid）</summary>
+    private string editTable, editKeyText;
+
+    /// <summary>沒選取任何東西時屬性面板顯示的編輯視窗設定（單頭清單的存回資料表）</summary>
+    private sealed class SaveTableView
+    {
+        private readonly EditLayoutDialog owner;
+        public SaveTableView(EditLayoutDialog owner) => this.owner = owner;
+
+        [Category("存回其他資料表"), DisplayName("存回資料表"),
+         Description("清單 SQL JOIN 其他資料表帶出來的欄位（例如工令單 JOIN 產品規格單的 專案負責人）本來只顯示；"
+                   + "寫那張表的名稱（例如 產品規格單），那張表有同名欄位的就可以在編輯視窗修改，按「確定」跟單頭一起存（同一個交易），"
+                   + "那張表還沒有這一筆時自動新增。空白 = 只顯示")]
+        public string EditTable
+        {
+            get => owner.editTable;
+            set { owner.editTable = string.IsNullOrWhiteSpace(value) ? null : value.Trim(); owner.RefreshSaveTableBoxes(); }
+        }
+
+        [Category("存回其他資料表"), DisplayName("主鍵對應"),
+         Description("用清單的哪個欄位找那張表的哪一筆：「清單欄位=資料表欄位」，多組用逗號分隔，例如 專案序號=專案序號。"
+                   + "空白 = 用那張表的主鍵（清單上要有同名欄位）")]
+        public string EditKeyText
+        {
+            get => owner.editKeyText;
+            set => owner.editKeyText = string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+        }
+    }
+
+    /// <summary>改了存回資料表：重讀那張表的欄位，版面上清單 SQL 帶出來的欄位重新決定要不要標「只顯示」</summary>
+    private void RefreshSaveTableBoxes()
+    {
+        editTableColumns = null;
+        foreach (var (c, box) in placed)
+        {
+            if (!c.FromListSql) continue;
+            box.Field.NoEntry = (c.NoEntry || c.IsIdentity) && !SavesToEditTable(c);
+            box.RefreshFromModel();
+        }
+        int count = placed.Keys.Count(c => c.FromListSql && SavesToEditTable(c));
+        lblHint.Text = editTable == null ? "  已取消存回資料表：清單 SQL 帶出來的欄位只顯示"
+                     : count > 0 ? $"  版面上有 {count} 個欄位會存回「{editTable}」"
+                     : $"  版面上沒有「{editTable}」的欄位（資料表名稱對嗎？清單 SQL 帶出來的欄位才會存回）";
+    }
+
+    /// <summary>
+    /// 單頭清單設了「存回資料表」：清單 SQL 帶出來、那張表有同名欄位的，執行時編輯視窗可以修改並存回那張表，
+    /// 版面上就不標「只顯示」
+    /// </summary>
+    private bool SavesToEditTable(GridColumnDefinition c)
+    {
+        if (!c.FromListSql || !grid.IsMasterList || string.IsNullOrWhiteSpace(editTable) || string.IsNullOrWhiteSpace(connectionString)) return false;
+        if (editTableColumns == null)
+        {
+            editTableColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                var (schema, table) = SqlListEdit.ResolveTable(connectionString, editTable);
+                foreach (var col in SqlListEdit.Columns(connectionString, schema, table).Where(x => !x.NoEntry && !x.IsKey))
+                    editTableColumns.Add(col.Column);
+            }
+            catch (Exception)
+            {
+                // 讀不到資料表結構：照舊標只顯示
+            }
+        }
+        return editTableColumns.Contains(c.Column);
+    }
     private List<(string Schema, string Name)> allTables;
     private Dictionary<DesignBox, Point> dragStarts;
 
@@ -85,6 +157,8 @@ public partial class EditLayoutDialog : Form, IPickerHost, IPrintTemplateHost
         InitializeComponent();
         SetupPanelSplitters();
         grid = gridDefinition;
+        editTable = grid.EditTable;
+        editKeyText = grid.EditKeyText;
         columns = grid.Columns.ToList();
         joinTarget = masterJoins ?? grid.Joins;
         this.reservedNames = reservedNames?.ToList() ?? new List<string>();
@@ -344,6 +418,7 @@ public partial class EditLayoutDialog : Form, IPickerHost, IPrintTemplateHost
         foreach (var f in grid.EditTextLabels) AddLabelBox(f.Clone(), select: false);
         foreach (var (c, box) in placed.ToList())
             foreach (var copy in c.EditCopies ?? new List<EditFieldCopy>()) AddCopyBox(box.Field.ForCopy(copy), select: false);
+        if (grid.IsMasterList) SetSelection(Array.Empty<DesignBox>());     // 一開始屬性面板就顯示「存回資料表」設定
         // 設計過大小就用設計的，沒有就依欄位自動決定
         formSize = grid.EditFormSize ?? InputHelper.ContentSize(placed.Values.Select(b => b.Field), 500);
         RefreshAvailable();
@@ -611,6 +686,10 @@ public partial class EditLayoutDialog : Form, IPickerHost, IPrintTemplateHost
         {
             if (!string.IsNullOrWhiteSpace(l.ParentList))
                 notes.Add($"「{l.Title ?? l.TableName}」設了上層清單「{l.ParentList}」：獨立畫面的單身沒有上層清單，改成依單頭列出，請到畫面設計確認關聯欄位");
+            // 存回資料表：獨立畫面的 SQL 清單只能存回一張表，寫了好幾張時只帶第一張
+            var targets = l.IsInlineEditSqlList ? SqlListEdit.ParseTargets(l.EditTable) : new List<(string Table, string KeyText)>();
+            if (targets.Count > 1)
+                notes.Add($"「{l.Title ?? l.TableName}」的存回資料表有 {targets.Count} 張：獨立畫面的 SQL 清單只能存回一張，只帶第一張「{targets[0].Table}」");
             grids.Add(new GridDefinition
             {
                 Title = l.Title,
@@ -618,6 +697,11 @@ public partial class EditLayoutDialog : Form, IPickerHost, IPrintTemplateHost
                 TableName = l.IsSqlList ? null : l.TableName,
                 LinkText = l.IsSqlList ? "" : l.LinkText,
                 Sql = l.Sql,
+                // SQL 清單的「存回資料表」：獨立畫面的 SQL 清單一樣可以在清單上直接修改
+                EditTable = targets.Count > 0 ? targets[0].Table : null,
+                EditKeyText = targets.Count > 0 ? targets[0].KeyText ?? l.EditKeyText : null,
+                InlineEdit = targets.Count > 0,
+                InlineEditColumns = l.IsInlineEditSqlList ? l.InlineEditColumns : null,
                 X = l.X,
                 Y = l.Y,
                 Width = l.Width,
@@ -627,6 +711,7 @@ public partial class EditLayoutDialog : Form, IPickerHost, IPrintTemplateHost
                 Columns = l.Columns,
                 Joins = l.Joins,
                 OpenForm = l.OpenForm,
+                OpenFormCases = l.OpenFormCases,
                 OpenParams = l.OpenParams,
             });
         }
@@ -894,7 +979,7 @@ public partial class EditLayoutDialog : Form, IPickerHost, IPrintTemplateHost
             CheckedValue = string.IsNullOrEmpty(c.EditCheckedValue) ? "1" : c.EditCheckedValue,
             UncheckedValue = c.EditUncheckedValue ?? "0",
             IsKey = c.IsKey,
-            NoEntry = c.NoEntry || c.IsIdentity,
+            NoEntry = (c.NoEntry || c.IsIdentity) && !SavesToEditTable(c),
             X = location.X,
             Y = location.Y,
             Width = c.EditWidth > 0 ? c.EditWidth : Math.Clamp(c.Width, 120, 400),
@@ -1476,6 +1561,12 @@ public partial class EditLayoutDialog : Form, IPickerHost, IPrintTemplateHost
                           StringComparer.OrdinalIgnoreCase);
         // 文字標籤用畫面設計的屬性（標籤、變數名稱、字型、底色）
         // 同步複本只有自己的位置、大小、標籤，其他設定在原本的欄位上改
+        // 什麼都沒選：單頭清單顯示「存回資料表」設定
+        if (selection.Count == 0 && grid.IsMasterList)
+        {
+            propertyGrid.SelectedObject = new SaveTableView(this);
+            return;
+        }
         propertyGrid.SelectedObjects = selection.Select(b => b is FieldBox { Field.IsSyncCopy: true } cb ? new SyncCopyView(cb.Field)
                                                            : b is FieldBox { Field.IsTextLabel: false } fb ? new EditFieldView(fb.Field) : b.Model).ToArray();
     }
@@ -1578,6 +1669,8 @@ public partial class EditLayoutDialog : Form, IPickerHost, IPrintTemplateHost
             MessageBox.Show("編輯視窗至少要有一個欄位。", "提醒");
             return false;
         }
+        target.EditTable = editTable;
+        target.EditKeyText = editKeyText;
         // 這裡 JOIN 新帶進來的欄位接在 Grid 欄位後面（預覽用的複本加的是複製品），JOIN 本身加到單頭 JOIN 或 Grid 的 Joins
         for (int i = target.Columns.Count; i < columns.Count; i++)
             target.Columns.Add(target == grid ? columns[i]
@@ -1715,7 +1808,8 @@ public partial class EditLayoutDialog : Form, IPickerHost, IPrintTemplateHost
                 Cursor = Cursors.Default;
             }
         }
-        var fields = copy.EditColumns.Select(c => InputHelper.FromGridColumn(c, c.NoEntry || c.IsIdentity)).ToList();
+        // 存回資料表的欄位（清單 SQL 帶出來、那張表有同名欄位）跟執行時一樣可以輸入
+        var fields = copy.EditColumns.Select(c => InputHelper.FromGridColumn(c, (c.NoEntry || c.IsIdentity) && !SavesToEditTable(c))).ToList();
         // SQL 清單沒有資料表：用標題當名稱（預覽只顯示，不會存檔）
         var navigator = new PreviewNavigator(data, copy.IsSqlList ? copy.Title ?? "SQL 清單"
                                                    : string.IsNullOrWhiteSpace(connectionString) ? copy.TableName : copy.FullTableName(DbDialect.Of(connectionString)));

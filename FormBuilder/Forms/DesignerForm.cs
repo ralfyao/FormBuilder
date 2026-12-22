@@ -1,4 +1,4 @@
-namespace FormBuilder;
+﻿namespace FormBuilder;
 
 /// <summary>
 /// 後台設計視窗：連線資料庫 → 選資料表 → 把欄位拖到畫面上 → 存成畫面定義檔（JSON）給使用者使用
@@ -17,7 +17,19 @@ public partial class DesignerForm : Form, IPickerHost, IPrintTemplateHost
 
     private FormDefinition def = new();
     private List<ColumnInfo> defTableColumns = new();      // 畫面所屬資料表的全部欄位（用來提醒漏放的必填欄位）
-    private string currentFilePath;
+    private string _currentFilePath;
+    /// <summary>目前編輯的畫面定義檔；改變時視窗標題會跟著顯示檔名</summary>
+    private string currentFilePath
+    {
+        get => _currentFilePath;
+        set
+        {
+            _currentFilePath = value;
+            Text = string.IsNullOrEmpty(value)
+                ? "畫面設計（後台）－ 新畫面"
+                : $"畫面設計（後台）－ {Path.GetFileName(value)}";
+        }
+    }
     /// <summary>上次開啟、新增或存檔時的畫面定義（JSON）；關閉時跟目前的比，不一樣就提醒存檔</summary>
     private string savedJson;
     /// <summary>目前選取的元件（欄位或單身 Grid；可多選：滑鼠圈選，或按住 Ctrl 點選）</summary>
@@ -462,6 +474,36 @@ public partial class DesignerForm : Form, IPickerHost, IPrintTemplateHost
         databaseType = kind;
         DbDialect.Register(value, kind);
         lblConn.Text = ConnectionDialog.Describe(value);  // 畫面上不顯示資料庫路徑（伺服器、資料庫、帳號）
+    }
+
+    /// <summary>
+    /// 開檔後自動連線：檔案裡有存連線就直接連，不用再按「重新連線」。
+    /// 連不上不跳視窗，只在狀態列提示（之後可以再按「重新連線」或「設定連線…」）
+    /// </summary>
+    private void AutoConnect(string openedMessage)
+    {
+        if (string.IsNullOrWhiteSpace(connectionString)) return;
+        try
+        {
+            Cursor = Cursors.WaitCursor;
+            UpdateStatus(openedMessage + "，連線中…");
+            Application.DoEvents();
+            allTables = SchemaReader.GetTables(connectionString);
+            columnCache.Clear();
+            allColumnNames = null;
+            columnGrid.SelectedObject = null;
+            FillTableList();
+            ReloadDefTableColumns();
+            UpdateStatus($"{openedMessage}，已連線，共 {allTables.Count} 個資料表");
+        }
+        catch (Exception ex)
+        {
+            UpdateStatus($"{openedMessage}，自動連線失敗（{ex.Message}），可按「重新連線」或「設定連線…」");
+        }
+        finally
+        {
+            Cursor = Cursors.Default;
+        }
     }
 
     private void Connect()
@@ -1734,6 +1776,7 @@ public partial class DesignerForm : Form, IPickerHost, IPrintTemplateHost
             MarkSaved();
             LoadPublishedBaseline();
             UpdateStatus("已開啟 " + Path.GetFileName(currentFilePath));
+            AutoConnect("已開啟 " + Path.GetFileName(currentFilePath));
         }
         catch (Exception ex)
         {
@@ -1847,8 +1890,8 @@ public partial class DesignerForm : Form, IPickerHost, IPrintTemplateHost
             .Concat(form.Fields.Select(ButtonRunner.PickerButton))
             .Concat(form.Grids.SelectMany(g => g.Columns.Concat(g.EditLists.SelectMany(l => l.Columns)))
                           .Select(c => ButtonRunner.PickerButton(InputHelper.FromGridColumn(c, false))))
-            .Concat(form.Grids.Select(g => ButtonRunner.ListOpenButton(g.Title, g.OpenForm, g.OpenParams)))                  // 清單的雙擊開啟畫面
-            .Concat(form.Grids.SelectMany(g => g.EditLists).Select(l => ButtonRunner.ListOpenButton(l.Title, l.OpenForm, l.OpenParams)))
+            .Concat(form.Grids.Select(g => ButtonRunner.ListOpenButton(g)))                                                  // 清單的雙擊開啟畫面（含依條件開啟）
+            .Concat(form.Grids.SelectMany(g => g.EditLists).Select(l => ButtonRunner.ListOpenButton(l)))
             .Where(b => b != null).ToList();
 
     /// <summary>發布時的畫面名稱：沒有改過標題（還是預設的「新畫面」或空白）就用檔名（不含副檔名）</summary>
@@ -1954,10 +1997,50 @@ public partial class DesignerForm : Form, IPickerHost, IPrintTemplateHost
             MarkSaved();
             LoadPublishedBaseline();
             UpdateStatus($"已開啟已發布的畫面 {key}（存檔會寫到 {currentFilePath}）");
+            AutoConnect($"已開啟已發布的畫面 {key}（存檔會寫到 {currentFilePath}）");
         }
         catch (Exception ex)
         {
             MessageBox.Show("開啟失敗：" + ex.Message, "錯誤", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    /// <summary>新畫面第一次存檔時預設的資料夾；null = Forms 資料夾（從按鈕「畫面定義檔」開的設計視窗 = 按鈕所在畫面的資料夾）</summary>
+    private string saveFolder;
+
+    /// <summary>
+    /// 按鈕「畫面定義檔」空白時按「…」：開一個新的畫面設計視窗（沿用目前的資料庫連線，左邊直接列出資料表，可以拖資料表、欄位進來），
+    /// 關閉時回傳存好的畫面定義檔完整路徑；沒存檔（或有修改沒存）= null。也可以在這個視窗按「開啟」改選已經有的畫面
+    /// </summary>
+    public static string DesignNewTarget(IWin32Window owner, string connectionString, string folder)
+    {
+        // 屬性面板的「…」（公式、清單 SQL）是共用的 static，新視窗會改掉，關閉後還原給原本的視窗
+        var fields = FormulaEditor.Fields;
+        var details = FormulaEditor.DetailFields;
+        var generate = ListSqlEditor.Generate;
+        var readColumns = ListSqlEditor.ReadColumns;
+        try
+        {
+            using var designer = new DesignerForm { saveFolder = folder, ShowInTaskbar = false, StartPosition = FormStartPosition.CenterParent };
+            if (!string.IsNullOrWhiteSpace(connectionString))
+            {
+                var kind = DbDialect.Of(connectionString).Kind;
+                designer.SetConnection(connectionString, kind);
+                designer.def.DatabaseType = kind;
+                designer.def.ConnectionString = connectionString;
+                designer.MarkSaved();
+                designer.Shown += (s, e) => designer.AutoConnect("新畫面");
+            }
+            designer.ShowDialog(owner);
+            string path = designer.currentFilePath;
+            return path != null && File.Exists(path) && !designer.HasUnsavedChanges ? path : null;
+        }
+        finally
+        {
+            FormulaEditor.Fields = fields;
+            FormulaEditor.DetailFields = details;
+            ListSqlEditor.Generate = generate;
+            ListSqlEditor.ReadColumns = readColumns;
         }
     }
 
@@ -1971,7 +2054,7 @@ public partial class DesignerForm : Form, IPickerHost, IPrintTemplateHost
         }
         if (saveAs || currentFilePath == null)
         {
-            using var dlg = new SaveFileDialog { Filter = "畫面定義 (*.json)|*.json", InitialDirectory = EnsureFolder(), FileName = def.Title + ".json" };
+            using var dlg = new SaveFileDialog { Filter = "畫面定義 (*.json)|*.json", InitialDirectory = saveFolder ?? EnsureFolder(), FileName = def.Title + ".json" };
             if (dlg.ShowDialog(this) != DialogResult.OK) return false;
             currentFilePath = dlg.FileName;
         }
