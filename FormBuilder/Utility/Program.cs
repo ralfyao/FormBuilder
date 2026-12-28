@@ -44,6 +44,7 @@ internal static class Program
             using (var login = new LoginForm(config, adminOnly: true))       // ERP Studio 只有系統管理者能登入
                 if (login.ShowDialog() != DialogResult.OK) return;
             var menu = new MainMenuForm(config);
+
             Application.Run(menu);
             SysContext.SignOut();
             if (!menu.LoggedOut) return;
