@@ -30,24 +30,38 @@ internal static class Program
         }
 
         var config = SysConfig.Load();
-        if (Updater.CheckAndUpdate(config)) return;          // 有新版本：關閉程式，由更新程序換檔後重新啟動
+        if (Updater.CheckAndUpdate(config))
+        {
+            return;          // 有新版本：關閉程式，由更新程序換檔後重新啟動
+        }
         // 第一次使用：還沒有連線；或有連線（IT 放的 config.json、連線設定檔）但資料庫還沒初始化
         // （資料庫不存在、沒有系統資料表、還沒有帳號）→ 系統設定精靈：建資料庫、建系統資料表、建第一個管理者
         if (config.GetConnection() is not { } cs || SysDb.NeedsSetup(cs))
         {
             using var setup = new SysSetupForm(config);
-            if (setup.ShowDialog() != DialogResult.OK) return;
+            if (setup.ShowDialog() != DialogResult.OK)
+            {
+                return;
+            }
         }
         // 登入 → 主選單；按「登出」回到登入畫面
         while (true)
         {
-            using (var login = new LoginForm(config, adminOnly: true))       // ERP Studio 只有系統管理者能登入
-                if (login.ShowDialog() != DialogResult.OK) return;
+            using (var login = new LoginForm(config, adminOnly: true))// ERP Studio 只有系統管理者能登入
+            {
+                if (login.ShowDialog() != DialogResult.OK)
+                {
+                    return;
+                }
+            }
             var menu = new MainMenuForm(config);
 
             Application.Run(menu);
             SysContext.SignOut();
-            if (!menu.LoggedOut) return;
+            if (!menu.LoggedOut)
+            {
+                return;
+            }
         }
     }
 }
