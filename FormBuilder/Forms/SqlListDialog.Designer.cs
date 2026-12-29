@@ -160,6 +160,8 @@ namespace FormBuilder
             //
             // bottomPanel
             //
+            this.bottomPanel.AutoSize = true;
+            this.bottomPanel.AutoSizeMode = System.Windows.Forms.AutoSizeMode.GrowAndShrink;
             this.bottomPanel.Controls.Add(this.btnCancel);
             this.bottomPanel.Controls.Add(this.btnOk);
             this.bottomPanel.Dock = System.Windows.Forms.DockStyle.Bottom;
@@ -187,7 +189,7 @@ namespace FormBuilder
             // SqlListDialog
             //
             this.CancelButton = this.btnCancel;
-            this.ClientSize = new System.Drawing.Size(684, 600);
+            this.ClientSize = new System.Drawing.Size(684, 640);
             this.Controls.Add(this.columnGroup);
             this.Controls.Add(this.sqlGroup);
             this.Controls.Add(this.topPanel);

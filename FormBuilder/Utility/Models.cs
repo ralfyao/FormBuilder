@@ -1464,7 +1464,7 @@ public class ButtonDefinition
      Description("動作 = 開啟畫面 時開啟的畫面；動作 = 開啟查詢條件畫面 時當查詢條件畫面（欄位名稱跟本畫面的資料表欄位一樣的才能當條件）。"
                + "只寫檔名時，會找跟目前畫面同一個資料夾的檔案；存檔時完整路徑會自動改成相對路徑。"
                + "空白時按「…」會先問要開啟新畫面（開畫面設計視窗，存檔後檔名自動填回來）或選取既有的畫面"),
-     Editor(typeof(TargetFormEditor), typeof(System.Drawing.Design.UITypeEditor))]
+     Editor("FormBuilder.TargetFormEditor, FormBuilder", "System.Drawing.Design.UITypeEditor, System.Drawing")]
     public string TargetForm { get; set; }
 
     [Category("開啟畫面"), DisplayName("依條件開啟"),

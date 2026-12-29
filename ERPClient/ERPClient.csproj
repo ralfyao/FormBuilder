@@ -27,7 +27,7 @@
   <!-- 共用的執行時程式碼（設計器專用的類別排除） -->
   <ItemGroup>
     <Compile Include="$(Shared)Utility\*.cs"
-             Exclude="$(Shared)Utility\Program.cs;$(Shared)Utility\AlignHelper.cs;$(Shared)Utility\ButtonBox.cs;$(Shared)Utility\CanvasResizer.cs;$(Shared)Utility\GridBox.cs;$(Shared)Utility\PrintItemBox.cs;$(Shared)Utility\SelectionBand.cs;$(Shared)Utility\ToolboxList.cs"
+             Exclude="$(Shared)Utility\Program.cs;$(Shared)Utility\AlignHelper.cs;$(Shared)Utility\ButtonBox.cs;$(Shared)Utility\CanvasResizer.cs;$(Shared)Utility\GridBox.cs;$(Shared)Utility\PrintItemBox.cs;$(Shared)Utility\SelectionBand.cs;$(Shared)Utility\TargetFormEditor.cs;$(Shared)Utility\ToolboxList.cs"
              LinkBase="Shared\Utility" />
     <Compile Include="$(Shared)Forms\RuntimeForm*.cs;$(Shared)Forms\RecordNavigatorDialog*.cs;$(Shared)Forms\RecordEditDialog*.cs;$(Shared)Forms\LoginForm*.cs;$(Shared)Forms\SysSetupForm*.cs;$(Shared)Forms\ConnectionDialog*.cs;$(Shared)Forms\ConnectionStringDialog.cs;$(Shared)Forms\PromptDialog*.cs;$(Shared)Forms\PickListDialog*.cs"
              LinkBase="Shared\Forms" />

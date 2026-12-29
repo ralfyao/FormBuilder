@@ -1291,14 +1291,23 @@ public static class GridCells
         {
             if (list.SelectedItem is not Option o) return;
             onPick(o.Value ?? DBNull.Value);
-            try { popup.Close(); }
-            catch (ObjectDisposedException) { }            // 已經自己關掉（點到外面）了
+            if (!popup.IsDisposed) popup.Close();       // 帶回值時可能跳出訊息視窗，面板已經先關掉了
         }
         list.MouseClick += (s, e) => Choose();
         list.KeyDown += (s, e) => { if (e.KeyCode == Keys.Enter) Choose(); };
-        popup.Closed += (s, e) => popup.Dispose();
+        DisposeAfterClose(popup, grid);
         popup.Show(grid, new Point(cell.Left, cell.Bottom));
         list.Focus();
+    }
+
+    /// <summary>彈出面板關閉後釋放。Closed 事件觸發時 WinForms 還沒關完（後面還會用到 Handle），
+    /// 當場 Dispose 會丟 ObjectDisposedException，所以排到這次訊息處理完再釋放</summary>
+    private static void DisposeAfterClose(ToolStripDropDown popup, Control owner)
+    {
+        popup.Closed += (s, e) =>
+        {
+            if (owner.IsHandleCreated && !owner.IsDisposed) owner.BeginInvoke(new Action(popup.Dispose));
+        };
     }
 
     private static void PickDate(DataGridView grid, Rectangle cell, DateTime? value, Action<DateTime> onPick)
@@ -1309,10 +1318,10 @@ public static class GridCells
         popup.Items.Add(new ToolStripControlHost(calendar) { Margin = Padding.Empty, Padding = Padding.Empty });
         calendar.DateSelected += (s, e) =>
         {
-            popup.Close();
             onPick(e.Start.Date);
+            if (!popup.IsDisposed) popup.Close();       // 帶回值時可能跳出訊息視窗，面板已經先關掉了
         };
-        popup.Closed += (s, e) => popup.Dispose();
+        DisposeAfterClose(popup, grid);
         popup.Show(grid, new Point(cell.Left, cell.Bottom));
     }
 
